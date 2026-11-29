@@ -1,4 +1,5 @@
 import { formatMoney, getCurrencyName } from '../../utils/currency.js'
+import { reportPaymentMethods } from '../../utils/paymentAllocations.js'
 
 function TotalCard({ label, value, tone, currency, localCurrency, description }) {
   return (
@@ -11,8 +12,6 @@ function TotalCard({ label, value, tone, currency, localCurrency, description })
 }
 
 const metricsByReport = {
-  'reports-cash': ['sales', 'couponPending', 'collected', 'cashCollected', 'returnedValue', 'returnedGifts', 'libraryRefunds', 'refunds', 'netCollected'],
-  'reports-visa': ['sales', 'couponPending', 'collected', 'visaCollected', 'returnedValue', 'returnedGifts', 'libraryRefunds', 'refunds', 'netCollected'],
   'reports-libraries': ['libraryInvoices', 'libraryPayments', 'sales', 'couponPending', 'collected', 'cashCollected', 'visaCollected', 'remaining', 'returnedValue', 'returnedGifts', 'libraryRefunds', 'refunds', 'netCollected'],
   'reports-coupons': ['sales', 'couponPending', 'collected', 'cashCollected', 'visaCollected', 'returnedValue', 'refunds', 'netCollected'],
   'reports-gifts': ['invoiceValue', 'gifts', 'returnedGifts', 'libraryRefunds'],
@@ -26,6 +25,8 @@ const metricDetails = {
   collected: { label: 'المحصل فعلياً', tone: 'success' },
   cashCollected: { label: 'إجمالي الدفع النقدي', tone: 'success' },
   visaCollected: { label: 'إجمالي الدفع بالفيزا', tone: 'visa' },
+  instapayCollected: { label: 'إجمالي الدفع بإنستاباي', tone: 'primary' },
+  vodafoneCollected: { label: 'إجمالي الدفع بفودافون كاش', tone: 'primary' },
   libraryInvoices: { label: 'قيمة فواتير المكتبات قبل المرتجعات', dailyLabel: 'قيمة فواتير المكتبات الصادرة اليوم', tone: 'primary', description: 'تضاف إلى حساب المكتبة، وتظهر الدفعات المستلمة في بطاقة المحصل من المكتبات.' },
   libraryPayments: { label: 'المحصل من المكتبات', dailyLabel: 'دفعات المكتبات المحصلة اليوم', tone: 'success', description: 'جزء من المحصل فعلياً، وموزع حسب طريقة الدفع النقدي أو الفيزا.' },
   remaining: { label: 'صافي المبلغ المتبقي على المكتبات', tone: 'warning', description: 'بعد الدفعات والمرتجعات والتسويات. السالب رصيد لصالح المكتبات.' },
@@ -39,9 +40,10 @@ const metricDetails = {
 
 export function ReportTotals({ totals, localCurrency, reportPage }) {
   if (totals.length === 0) return null
-  const metrics = metricsByReport[reportPage] || ['invoiceValue', 'sales', 'couponPending', 'collected', 'cashCollected', 'visaCollected', 'libraryInvoices', 'libraryPayments', 'remaining', 'gifts', 'returnedValue', 'returnedGifts', 'libraryRefunds', 'refunds', 'netCollected']
+  const metrics = reportPaymentMethods[reportPage] ? ['collected', 'refunds', 'netCollected']
+    : metricsByReport[reportPage] || ['invoiceValue', 'sales', 'couponPending', 'collected', 'cashCollected', 'visaCollected', 'instapayCollected', 'vodafoneCollected', 'libraryInvoices', 'libraryPayments', 'remaining', 'gifts', 'returnedValue', 'returnedGifts', 'libraryRefunds', 'refunds', 'netCollected']
 
-  const order = ['invoiceValue', 'sales', 'couponPending', 'libraryInvoices', 'gifts', 'collected', 'libraryPayments', 'cashCollected', 'visaCollected', 'remaining', 'returnedValue', 'returnedGifts', 'libraryRefunds', 'refunds', 'netCollected']
+  const order = ['invoiceValue', 'sales', 'couponPending', 'libraryInvoices', 'gifts', 'collected', 'libraryPayments', 'cashCollected', 'visaCollected', 'instapayCollected', 'vodafoneCollected', 'remaining', 'returnedValue', 'returnedGifts', 'libraryRefunds', 'refunds', 'netCollected']
   const visibleMetrics = order.filter((metric) => metrics.includes(metric) && (reportPage !== 'reports-daily' || metric !== 'remaining'))
 
   return (

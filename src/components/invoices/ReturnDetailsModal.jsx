@@ -1,6 +1,7 @@
 import { Icon } from '../ui/Icon.jsx'
 import { useDialogA11y } from '../ui/useDialogA11y.js'
 import { formatMoney } from '../../utils/currency.js'
+import { paymentLabels } from '../../utils/paymentAllocations.js'
 import { getReturnBreakdown } from '../../utils/returnSelection.js'
 
 export function ReturnDetailsModal({ invoice, localCurrency, onClose }) {
@@ -19,6 +20,9 @@ export function ReturnDetailsModal({ invoice, localCurrency, onClose }) {
           {operation.revision > 0 && <small>تم التعديل {operation.revision} مرة.</small>}
           <ul>{operation.items.map((item, itemIndex) => <li key={item.itemId || itemIndex}><strong>{item.bookName}</strong><span>الكمية المرتجعة: {item.quantity}</span>{item.bookCode && <bdi dir="ltr">{item.bookCode}</bdi>}</li>)}</ul>
           <dl><div><dt>قيمة الكتب بعد الخصومات</dt><dd>{formatMoney(operation.value, invoice.currency, localCurrency)}</dd></div><div><dt>{library ? 'نقد سلّمناه للمكتبة' : 'المبلغ المردود فعلياً'}</dt><dd className={Number(operation.cashAmount) === 0 ? 'money--zero' : 'money--refund'}>{operation.cashAmount == null ? 'غير موثّق في السجل القديم' : formatMoney(operation.cashAmount, invoice.currency, localCurrency)}</dd></div>{library && operation.cashAmount != null && <div><dt>المخصوم من حساب المكتبة</dt><dd className="money--received">{formatMoney(Number(operation.value) - Number(operation.cashAmount), invoice.currency, localCurrency)}</dd></div>}</dl>
+          {operation.refunds?.length > 0 && <dl>{operation.refunds.map(part => <div key={part.method}>
+            <dt>{paymentLabels[part.method]}</dt><dd className="money--refund">{formatMoney(part.amount, invoice.currency, localCurrency)}</dd>
+          </div>)}</dl>}
           {operation.revisions?.length > 0 && <details className="return-details-audit"><summary>سجل تعديلات المرتجع ({operation.revisions.length})</summary>{operation.revisions.map((revision, ri) => <div key={ri}><strong>قبل التعديل {ri + 1}</strong><small>تم التعديل: {revision.editedAt?.slice(0, 10)} · تاريخ المرتجع السابق: {revision.date || '—'}</small><p>{revision.items.map(i => `${i.bookName} × ${i.quantity}`).join('، ')}</p><p>قيمة الكتب: {formatMoney(revision.value, invoice.currency, localCurrency)} · المبلغ المردود: {formatMoney(revision.cashAmount, invoice.currency, localCurrency)}</p>{revision.notes && <p>{revision.notes}</p>}</div>)}</details>}
           <div className="return-details-event__notes"><strong>ملاحظات المرتجع</strong><p>{operation.notes || 'لا توجد ملاحظة مسجلة لهذه العملية.'}</p></div>
         </article>)}

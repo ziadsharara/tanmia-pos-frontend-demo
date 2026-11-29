@@ -3,7 +3,7 @@ import tanmiaMark from '../../assets/brand/tanmia-mark.png'
 import { formatMoney, getCurrencyName } from '../../utils/currency.js'
 
 const paymentTypeLabels = { DIRECT: 'بيع مباشر', WHOLESALE_CREDIT: 'بيع آجل لمكتبة', GIFT: 'هدية' }
-const paymentMethodLabels = { CASH: 'نقدي', VISA: 'فيزا', COUPON: 'كوبون — يُحصّل آخر المعرض' }
+import { paymentLabels } from '../../utils/paymentAllocations.js'
 const paymentStatusLabels = { PAID: 'مدفوعة', UNPAID: 'غير مدفوعة', PARTIALLY_PAID: 'مدفوعة جزئياً', NO_PAYMENT_REQUIRED: 'لا تتطلب دفع', REFUND: 'مرتجعة', ON_ACCOUNT: 'على الحساب' }
 
 function printReceipt() {
@@ -34,7 +34,7 @@ export function InvoiceReceipt({ invoice, onClose, onBack, localCurrency, exhibi
       <div className="receipt__meta">
         <span><b>نوع البيع:</b> {paymentTypeLabels[invoice.paymentType] || invoice.paymentType}</span>
         <span><b>الحالة:</b> {invoice.deleted ? 'ملغاة' : invoice.returnHistory?.length && invoice.paymentStatus !== 'REFUND' ? 'مرتجع جزئي' : isWholesale && invoice.paymentStatus !== 'REFUND' ? 'على حساب المكتبة' : paymentStatusLabels[invoice.paymentStatus] || invoice.paymentStatus}</span>
-        {!isWholesale && invoice.paymentMethod && <span><b>الدفع:</b> {paymentMethodLabels[invoice.paymentMethod] || invoice.paymentMethod}</span>}
+        {!isWholesale && (invoice.paymentMethod || invoice.payments?.length > 0) && <span><b>الدفع:</b> {invoice.payments?.length ? paymentLabels.SPLIT : paymentLabels[invoice.paymentMethod] || invoice.paymentMethod}</span>}
         {invoice.libraryName && <span><b>المكتبة:</b> {invoice.libraryName}</span>}
         <span><b>العملة:</b> {getCurrencyName(invoice.currency, localCurrency)}</span>
       </div>
@@ -63,10 +63,14 @@ export function InvoiceReceipt({ invoice, onClose, onBack, localCurrency, exhibi
         <div className={`receipt__due money--${invoice.paymentStatus === 'REFUND' ? 'refund' : isGift ? 'gift' : isWholesale ? 'debt' : 'received'}`}><span>{isGift ? 'المطلوب للهدية' : isWholesale ? 'قيمة الفاتورة على الحساب' : 'المبلغ المطلوب'}</span><strong dir="ltr">{formatMoney(invoice.amountDue, invoice.currency, localCurrency)}</strong></div>
       </div>
       {isWholesale && <p className="receipt__account-note">الفاتورة مسجلة على حساب المكتبة. الدفعات والرصيد الحالي في كشف حساب المكتبة.</p>}
+      {invoice.payments?.length > 0 && <section className="library-payment-history"><h2>تفاصيل الدفع</h2>
+        {invoice.payments.map(part => <p key={part.method}>{paymentLabels[part.method]} · <bdi>{formatMoney(part.amount, invoice.currency, localCurrency)}</bdi></p>)}
+      </section>}
       {invoice.couponCollections?.length > 0 && <section className="library-payment-history"><h2>تحصيل الكوبون من إدارة المعرض</h2>{invoice.couponCollections.map(c => <p key={c.requestId}>{c.paidAt} · {c.paymentMethod === 'CASH' ? 'نقدي' : 'فيزا'} · <bdi>{formatMoney(c.amount, invoice.currency, localCurrency)}</bdi>{c.notes && <span> · {c.notes}</span>}</p>)}</section>}
-      {isWholesale && invoice.libraryPayments?.length > 0 && <div className="library-payment-history"><h2>دفعات تاريخية مرتبطة بالفاتورة</h2><div className="table-wrap"><table className="receipt-table"><thead><tr><th>تاريخ الدفع</th><th>طريقة الدفع</th><th>قيمة الدفعة</th></tr></thead><tbody>{invoice.libraryPayments.map((payment, index) => <tr key={payment.id || `${payment.paidAt}-${index}`}><td data-label="تاريخ الدفع">{payment.paidAt || '—'}</td><td data-label="طريقة الدفع">{paymentMethodLabels[payment.paymentMethod] || payment.paymentMethod || '—'}</td><td data-label="قيمة الدفعة" className={payment.paymentMethod === 'VISA' ? 'money--visa' : 'money--received'} dir="ltr"><strong>{formatMoney(payment.amount, invoice.currency, localCurrency)}</strong></td></tr>)}</tbody></table></div></div>}
+      {isWholesale && invoice.libraryPayments?.length > 0 && <div className="library-payment-history"><h2>دفعات تاريخية مرتبطة بالفاتورة</h2><div className="table-wrap"><table className="receipt-table"><thead><tr><th>تاريخ الدفع</th><th>طريقة الدفع</th><th>قيمة الدفعة</th></tr></thead><tbody>{invoice.libraryPayments.map((payment, index) => <tr key={payment.id || `${payment.paidAt}-${index}`}><td data-label="تاريخ الدفع">{payment.paidAt || '—'}</td><td data-label="طريقة الدفع">{paymentLabels[payment.paymentMethod] || payment.paymentMethod || '—'}</td><td data-label="قيمة الدفعة" className={payment.paymentMethod === 'VISA' ? 'money--visa' : 'money--received'} dir="ltr"><strong>{formatMoney(payment.amount, invoice.currency, localCurrency)}</strong></td></tr>)}</tbody></table></div></div>}
       {invoice.deleted && <p className="receipt__note">فاتورة ملغاة — محفوظة كمرجع لكشف الحساب، وليست مديونية جديدة.</p>}
-      {invoice.returnHistory?.length > 0 && <div className="library-payment-history"><h2>سجل المرتجعات</h2>{invoice.returnHistory.map(operation => <div className="receipt__invoice-notes" key={operation.id}><strong>{operation.date}</strong><p>{operation.items.map(item => `${item.bookName} × ${item.quantity}`).join('، ')}</p><p className="money--refund">قيمة الكتب المرتجعة: {formatMoney(operation.value, invoice.currency, localCurrency)} · المردود فعلياً: {formatMoney(operation.cashAmount, invoice.currency, localCurrency)}</p>{isWholesale && <p className="money--received">خفض حساب المكتبة بسبب هذا المرتجع: {formatMoney(Number(operation.value) - Number(operation.cashAmount), invoice.currency, localCurrency)} — قيمة الكتب ناقص النقد الذي سلّمناه للمكتبة.</p>}{operation.notes && <div className="return-details-event__notes"><strong>ملاحظات المرتجع</strong><p>{operation.notes}</p></div>}</div>)}</div>}
+      {invoice.returnHistory?.length > 0 && <div className="library-payment-history"><h2>سجل المرتجعات</h2>{invoice.returnHistory.map(operation => <div className="receipt__invoice-notes" key={operation.id}><strong>{operation.date}</strong><p>{operation.items.map(item => `${item.bookName} × ${item.quantity}`).join('، ')}</p><p className="money--refund">قيمة الكتب المرتجعة: {formatMoney(operation.value, invoice.currency, localCurrency)} · المردود فعلياً: {formatMoney(operation.cashAmount, invoice.currency, localCurrency)}</p>{isWholesale && <p className="money--received">خفض حساب المكتبة بسبب هذا المرتجع: {formatMoney(Number(operation.value) - Number(operation.cashAmount), invoice.currency, localCurrency)} — قيمة الكتب ناقص النقد الذي سلّمناه للمكتبة.</p>}{operation.refunds?.length > 0 && <p>{operation.refunds.map(part =>
+        `${paymentLabels[part.method]}: ${formatMoney(part.amount, invoice.currency, localCurrency)}`).join(' · ')}</p>}{operation.notes && <div className="return-details-event__notes"><strong>ملاحظات المرتجع</strong><p>{operation.notes}</p></div>}</div>)}</div>}
       {invoice.notes && <div className="receipt__invoice-notes"><strong>ملاحظات الفاتورة</strong><p>{invoice.notes}</p></div>}
       {isGift && <p className="receipt__note">هذه هدية ولا تتطلب أي دفع. قيمة الكتب ظاهرة بشكل منفصل للمراجعة.</p>}
     </section>

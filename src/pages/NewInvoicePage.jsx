@@ -4,6 +4,7 @@ import { createInvoice, fetchLibraries } from '../api/invoices.js'
 import { ApiError } from '../api/http.js'
 import { InvoiceCart } from '../components/invoices/InvoiceCart.jsx'
 import { InvoiceReceipt } from '../components/invoices/InvoiceReceipt.jsx'
+import { paymentParts, validPaymentParts } from '../utils/paymentAllocations.js'
 import { InvoiceSummary } from '../components/invoices/InvoiceSummary.jsx'
 import { Icon } from '../components/ui/Icon.jsx'
 import { Notice } from '../components/ui/Notice.jsx'
@@ -11,7 +12,7 @@ import { Toast } from '../components/ui/Toast.jsx'
 import { toArabicToastMessage } from '../utils/messages.js'
 
 const createInitialValues = (primaryCurrency = '') => ({
-  currency: primaryCurrency, paymentType: 'DIRECT', paymentMethod: '', libraryName: '',
+  currency: primaryCurrency, paymentType: 'DIRECT', paymentMethod: '', paymentAmounts: {}, libraryName: '',
   selectedLibraryId: '', notes: '',
   invoiceDiscountPercentage: '0', invoiceFixedDiscountAmount: '0',
 })
@@ -88,9 +89,8 @@ function buildRequest(values, cart, invoiceCalculation) {
     totalAmountAfterBillDiscount: calculation.totalAmountAfterDiscounts,
     dueAmount: invoiceCalculation.amountDue,
     paymentType: values.paymentType,
-    paymentMethod: values.paymentType === 'DIRECT'
-      ? values.paymentMethod || null
-      : null,
+    paymentMethod: values.paymentType === 'DIRECT' && values.paymentMethod !== 'SPLIT' ? values.paymentMethod || null : null,
+    payments: values.paymentType === 'DIRECT' && values.paymentMethod === 'SPLIT' ? paymentParts(values.paymentAmounts) : null,
     libraryName: values.paymentType === 'WHOLESALE_CREDIT' ? values.libraryName.trim() || null : null,
     items: cart.map((item) => {
       const calculated = calculatedItems.get(item.book.id)
@@ -285,10 +285,10 @@ function InvoiceDraft({ draftId, isActive, localCurrency, exhibitionName, active
       const found = current.find((item) => item.book.id === book.id)
       if (found) {
         if (Number(found.quantity) >= Number(book.quantity)) return current
-        return current.map((item) => item.book.id === book.id ? { ...item, quantity: String(Number(item.quantity) + 1) } : item)
+        return [{ ...found, quantity: String(Number(found.quantity) + 1) }, ...current.filter(item => item.book.id !== book.id)]
       }
       if (Number(book.quantity) <= 0) return current
-      return [...current, { book, quantity: '1', discountPercentage: '0', fixedDiscountAmount: '0' }]
+      return [{ book, quantity: '1', discountPercentage: '0', fixedDiscountAmount: '0' }, ...current]
     })
     setSearch('')
     setSearchState({ status: 'idle', books: [], error: '' })
@@ -327,6 +327,7 @@ function InvoiceDraft({ draftId, isActive, localCurrency, exhibitionName, active
       const next = { ...current, [field]: value }
       if (field === 'paymentType') {
         next.paymentMethod = ''
+        next.paymentAmounts = {}
         next.libraryName = ''
         next.selectedLibraryId = ''
       }
@@ -383,6 +384,10 @@ function InvoiceDraft({ draftId, isActive, localCurrency, exhibitionName, active
       return
     }
     if (!invoiceCalculation) return
+    if (values.paymentType === 'DIRECT' && values.paymentMethod === 'SPLIT' && !validPaymentParts(values.paymentAmounts, invoiceCalculation.amountDue, 2)) {
+      setToast({ tone: 'error', message: 'وزّع إجمالي الفاتورة على طريقتين أو أكثر.' })
+      return
+    }
     const request = buildRequest(values, cart, invoiceCalculation)
     saveInvoice(request, invoiceCalculation)
   }

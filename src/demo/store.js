@@ -1,4 +1,6 @@
 import { DemoError } from './errors.js'
+import { validateSalePayments, topBooks, matchesInvoiceSearch } from './sales.js'
+import { matchesPaymentMethod } from '../utils/reportTotals.js'
 import { upgradeState, invoiceSummary, postEntry, accountSummary, statement, periodRows, addPayment, couponReceipts, collectCoupons, returnItems } from './accounts.js'
 import { businessToday } from '../utils/libraryAccounts.js'
 import { createSeedData } from './seed.js'
@@ -48,6 +50,7 @@ const fail = (message, status = 400, data = null) => { throw new DemoError(messa
 const number = (value) => Number(value)
 const today = businessToday
 const round = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100
+const libraryName = value => String(value || '').trim().replace(/\s+/gu, ' ')
 
 function fair(state, id) {
   const found = state.fairs.find((entry) => entry.id === number(id))
@@ -95,16 +98,19 @@ function validateBook(state, book, fairId, exceptId) {
 function createInvoice(state, payload, fairId) {
   fair(state, fairId)
   if (!Array.isArray(payload.items) || !payload.items.length) fail('ضيف كتاب واحد على الأقل للفاتورة')
+  const seen = new Set()
   const items = payload.items.map((item) => {
     const book = state.books.find((entry) => entry.id === number(item.bookId) && entry.bookFairId === number(fairId))
-    if (!book) fail('كتاب غير موجود في المعرض', 400)
+    if (!book || seen.has(book.id)) fail('كتاب غير موجود أو مكرر في الفاتورة', 400)
+    seen.add(book.id)
     const quantity = Number(item.quantity)
     if (!Number.isInteger(quantity) || quantity <= 0 || quantity > book.quantity) fail(`الكمية المتاحة من ${book.name}: ${book.quantity}`, 409)
     const unitPrice = payload.currency === 'USD' ? book.priceInUSD : book.price
     const percentage = Number(item.discountPercentage || 0)
     const fixed = Number(item.fixedDiscountAmount || 0)
     if (percentage < 0 || percentage > 100 || fixed < 0) fail('خصم الكتاب غير صحيح')
-    const discounted = round(round(unitPrice * quantity * (1 - percentage / 100)) - fixed)
+    const gross = round(unitPrice * quantity)
+    const discounted = round(gross - round(gross * percentage / 100) - fixed)
     if (discounted < 0) fail('خصم الكتاب أكبر من السعر')
     return { id: state.nextInvoiceId * 100 + book.id, bookId: book.id, bookCode: book.code,
       bookName: book.name, bookAuthor: book.author, quantity, unitPrice,
@@ -115,20 +121,20 @@ function createInvoice(state, payload, fairId) {
   const percent = Number(payload.billDiscountPercentage || 0)
   const fixed = Number(payload.billFixedDiscountAmount || 0)
   if (percent < 0 || percent > 100 || fixed < 0) fail('خصم الفاتورة غير صحيح')
-  const total = round(round(afterBooks * (1 - percent / 100)) - fixed)
+  const total = round(afterBooks - round(afterBooks * percent / 100) - fixed)
   if (total < 0) fail('خصم الفاتورة أكبر من السعر')
   const type = payload.paymentType
   if (!['DIRECT', 'WHOLESALE_CREDIT', 'GIFT'].includes(type)) fail('نوع البيع غير صحيح')
-  if (type === 'DIRECT' && !['CASH', 'VISA', 'COUPON'].includes(payload.paymentMethod)) fail('اختر طريقة الدفع')
-  if (type === 'WHOLESALE_CREDIT' && !String(payload.libraryName || '').trim()) fail('اسم المكتبة مطلوب')
+  const payments = validateSalePayments(payload, total)
+  if (type === 'WHOLESALE_CREDIT' && !libraryName(payload.libraryName)) fail('اسم المكتبة مطلوب')
   const paid = type === 'DIRECT' && payload.paymentMethod !== 'COUPON' ? total : 0
   if (!Number.isFinite(paid) || paid < 0 || paid > total) fail('المبلغ المدفوع غير صحيح')
   if (type === 'WHOLESALE_CREDIT' && paid > 0 && !['CASH', 'VISA', 'COUPON'].includes(payload.paymentMethod)) fail('اختر طريقة دفع المكتبة')
   const invoice = {
     id: state.nextInvoiceId++, bookFairId: number(fairId), invoiceNumber: crypto.randomUUID(), businessDate: today(),
-    currency: payload.currency, paymentType: type, paymentMethod: type === 'DIRECT' ? payload.paymentMethod : null,
+    currency: payload.currency, paymentType: type, paymentMethod: type === 'DIRECT' ? payload.paymentMethod || null : null, payments,
     paymentStatus: type === 'GIFT' ? 'NO_PAYMENT_REQUIRED' : type === 'WHOLESALE_CREDIT' ? 'ON_ACCOUNT' : payload.paymentMethod === 'COUPON' ? 'UNPAID' : 'PAID',
-    libraryName: type === 'WHOLESALE_CREDIT' ? String(payload.libraryName).trim() : null,
+    libraryName: type === 'WHOLESALE_CREDIT' ? libraryName(payload.libraryName) : null,
     libraryId: null, libraryPartialPaymentAmount: type === 'WHOLESALE_CREDIT' ? paid : null,
     libraryRemainingPaymentAmount: type === 'WHOLESALE_CREDIT' ? round(total - paid) : null,
     totalAmountBeforeDiscount: before, booksDiscountAmount: round(before - afterBooks),
@@ -137,7 +143,7 @@ function createInvoice(state, payload, fairId) {
     libraryPayments: [], couponCollections: [], notes: payload.notes?.trim() || null, deleted: false, items: items.map(i => ({ ...i, returnedQuantity: 0 })), refundAt: null,
   }
   if (type === 'WHOLESALE_CREDIT') {
-    let library = state.libraries.find((entry) => entry.bookFairId === number(fairId) && entry.name === invoice.libraryName)
+    let library = state.libraries.find((entry) => entry.bookFairId === number(fairId) && libraryName(entry.name).toLocaleLowerCase() === invoice.libraryName.toLocaleLowerCase())
     if (!library) { library = { id: state.nextLibraryId++, bookFairId: number(fairId), name: invoice.libraryName, accountReady: true, accountOpenedAt: today() }; state.libraries.push(library) }
     invoice.libraryId = library.id
     if (paid) invoice.libraryPayments.push({ id: state.nextPaymentId++, amount: paid, paymentMethod: payload.paymentMethod, paidAt: today() })
@@ -153,12 +159,13 @@ function updateInvoice(state, invoiceId, fairId, payload) {
   if (invoice.paymentStatus === 'REFUND' || invoice.refundAt || invoice.deleted || invoice.couponCollections?.length) fail('لا يمكن تعديل فاتورة لها مرتجعات أو تحصيلات', 409)
   const previousLibrary = invoice.libraryId
   const previousTotal = invoice.totalAmountAfterDiscounts
-  if (previousLibrary && (payload.paymentType !== 'WHOLESALE_CREDIT' || payload.currency !== invoice.currency || String(payload.libraryName).trim() !== invoice.libraryName)) fail('لا يمكن تغيير حساب فاتورة مكتبة مسجلة', 409)
+  if (previousLibrary && (payload.paymentType !== 'WHOLESALE_CREDIT' || payload.currency !== invoice.currency || payload.businessDate !== invoice.businessDate || libraryName(payload.libraryName) !== libraryName(invoice.libraryName))) fail('لا يمكن تغيير حساب فاتورة مكتبة مسجلة', 409)
   if (!payload || !payload.businessDate || !payload.currency || !['DIRECT', 'WHOLESALE_CREDIT', 'GIFT'].includes(payload.paymentType)
     || !Array.isArray(payload.items) || !payload.items.length) fail('Invalid invoice details')
   const previous = new Map(invoice.items.map((item) => [item.bookId, item]))
   const seen = new Set()
-  const items = payload.items.map((item, index) => {
+  let nextItemId = Math.max(0, ...invoice.items.map(item => item.id)) + 1
+  const items = payload.items.map(item => {
     const bookId = number(item.bookId)
     const quantity = number(item.quantity)
     const book = state.books.find((entry) => entry.id === bookId && entry.bookFairId === number(fairId))
@@ -174,7 +181,7 @@ function updateInvoice(state, invoiceId, fairId, payload) {
     const afterPercentage = round(gross - round(gross * percentage / 100))
     if (![unitPrice, percentage, fixed].every(Number.isFinite) || percentage < 0 || percentage > 100
       || fixed < 0 || fixed > afterPercentage) fail('Invalid book discount or price')
-    return { id: old?.id || invoice.id * 1000 + index + 1, bookId, bookCode: old?.bookCode || book.code,
+    return { id: old?.id ?? nextItemId++, bookId, bookCode: old?.bookCode || book.code,
       bookName: old?.bookName || book.name, bookAuthor: old?.bookAuthor || book.author,
       quantity, unitPrice, discountPercentage: percentage, fixedDiscountAmount: fixed,
       totalAmountAfterDiscount: round(afterPercentage - fixed) }
@@ -193,21 +200,21 @@ function updateInvoice(state, invoiceId, fairId, payload) {
     fail('Sale type, payment method and library cannot change after a library payment', 409)
   }
   if (payload.paymentType === 'WHOLESALE_CREDIT' && paid > total) fail('Invoice total cannot be less than recorded payments')
-  if (payload.paymentType === 'DIRECT' && !['CASH', 'VISA', 'COUPON'].includes(payload.paymentMethod)) fail('Payment method is required for a direct sale')
+  const payments = validateSalePayments(payload, total)
   if (payload.paymentType === 'GIFT' && payload.paymentMethod) fail('Gift invoices do not have a payment method')
-  if (payload.paymentType === 'WHOLESALE_CREDIT' && (!String(payload.libraryName || '').trim()
+  if (payload.paymentType === 'WHOLESALE_CREDIT' && (!libraryName(payload.libraryName)
     || (paid === 0 && payload.paymentMethod))) fail('Invalid library or payment method')
 
   for (const old of invoice.items) state.books.find((book) => book.id === old.bookId && book.bookFairId === Number(fairId)).quantity += old.quantity
   for (const item of items) state.books.find((book) => book.id === item.bookId && book.bookFairId === Number(fairId)).quantity -= item.quantity
   Object.assign(invoice, { businessDate: payload.businessDate, currency: payload.currency,
-    paymentType: payload.paymentType, paymentMethod: payload.paymentType === 'GIFT' ? null : payload.paymentMethod || null,
+    paymentType: payload.paymentType, paymentMethod: payload.paymentType === 'DIRECT' ? payload.paymentMethod || null : null, payments,
     totalAmountBeforeDiscount: before, booksDiscountAmount: round(before - afterBooks),
     invoiceDiscountPercentage: billPercent, invoiceFixedDiscountAmount: billFixed,
     totalAmountAfterDiscounts: total, amountDue: payload.paymentType === 'GIFT' ? 0 : total, items })
   if (payload.paymentType === 'WHOLESALE_CREDIT') {
-    const name = String(payload.libraryName).trim()
-    let library = state.libraries.find((entry) => entry.bookFairId === number(fairId) && entry.name === name)
+    const name = libraryName(payload.libraryName)
+    let library = state.libraries.find((entry) => entry.bookFairId === number(fairId) && libraryName(entry.name).toLocaleLowerCase() === name.toLocaleLowerCase())
     if (!library) {
       library = { id: state.nextLibraryId++, bookFairId: number(fairId), name, accountReady: true, accountOpenedAt: today() }
       state.libraries.push(library)
@@ -271,7 +278,7 @@ export function demoRequest(path, { method = 'GET', body, signal } = {}) {
   if (route === '/books' && method === 'GET') {
     fair(state, fairId)
     const search = String(params.get('search') || '').trim().toLocaleLowerCase()
-    const list = state.books.filter((book) => book.bookFairId === number(fairId) && (!search || book.code.toLowerCase().includes(search) || book.name.toLocaleLowerCase().includes(search) || book.author.toLocaleLowerCase().includes(search)))
+    const list = state.books.filter((book) => book.bookFairId === number(fairId) && (!search || book.code.toLowerCase().includes(search) || book.name.toLocaleLowerCase().includes(search) || String(book.id).includes(search) || book.author.toLocaleLowerCase().includes(search)))
     return ok(paged(list, params.get('page'), params.get('size')))
   }
   if (route.startsWith('/books/') && method === 'GET' && !route.includes('imports')) {
@@ -288,17 +295,27 @@ export function demoRequest(path, { method = 'GET', body, signal } = {}) {
   if (route === '/books' && method === 'PUT') return change((next) => {
     const book = next.books.find((entry) => entry.id === number(params.get('bookId')) && entry.bookFairId === number(fairId))
     if (!book) fail('الكتاب غير موجود', 404)
-    Object.assign(book, validateBook(next, payload, fairId, book.id))
+    if (payload.name != null && !String(payload.name).trim()) fail('اسم الكتاب مطلوب')
+    if (payload.code != null && !String(payload.code).trim()) fail('كود الكتاب مطلوب')
+    const fields = Object.fromEntries(Object.entries(payload).filter(([, value]) => value != null))
+    if (fields.author != null && !String(fields.author).trim()) delete fields.author
+    Object.assign(book, validateBook(next, { ...book, ...fields }, fairId, book.id))
     return ok(book)
   })
   if (route === '/books' && method === 'DELETE') return change((next) => {
     const id = number(params.get('bookId'))
     if (!next.books.some((entry) => entry.id === id && entry.bookFairId === number(fairId))) fail('الكتاب غير موجود', 404)
+    if (next.invoices.some(invoice => invoice.bookFairId === Number(fairId) && invoice.items.some(item => item.bookId === id))) {
+      fail('لا يمكن حذف كتاب مرتبط بفاتورة', 409)
+    }
     next.books = next.books.filter((entry) => !(entry.id === id && entry.bookFairId === number(fairId)))
     return ok(null)
   })
   if (route === '/books/all' && method === 'DELETE') return change((next) => {
     fair(next, fairId)
+    if (next.invoices.some(invoice => invoice.bookFairId === Number(fairId) && invoice.items.length)) {
+      fail('لا يمكن حذف الكتب لأن المعرض به فواتير مرتبطة بها', 409)
+    }
     next.books = next.books.filter((entry) => entry.bookFairId !== number(fairId))
     return ok(null)
   })
@@ -337,14 +354,15 @@ export function demoRequest(path, { method = 'GET', body, signal } = {}) {
   if (route === '/invoices/create' && method === 'POST') return change(next => ok(summary(createInvoice(next, payload, fairId))))
   if (route.endsWith('/edit') && method === 'PUT') return change(next => ok(summary(updateInvoice(next, route.split('/')[2], fairId, payload))))
   if (route === '/invoices/fetchAll') {
-    const search = (params.get('search') || '').toLocaleLowerCase()
-    return ok(paged(state.invoices.filter(i => i.bookFairId === Number(fairId) && !i.deleted && (!search || `${i.invoiceNumber} ${i.libraryName || ''}`.toLocaleLowerCase().includes(search))).sort((a,b) => b.id-a.id).map(summary), params.get('page'), params.get('size')))
+    const search = (params.get('search') || '').trim().toLocaleLowerCase()
+    return ok(paged(state.invoices.filter(i => i.bookFairId === Number(fairId) && !i.deleted && matchesInvoiceSearch(i, search)).sort((a,b) => b.id-a.id).map(summary), params.get('page'), params.get('size')))
   }
   const editReturn = route.match(/^\/invoices\/(\d+)\/returns\/(.+)$/)
   if (editReturn && method === 'PUT') return change(next => ok(summary(returnItems(next, findInvoice(next, editReturn[1], fairId), payload, decodeURIComponent(editReturn[2])))))
   if (route === '/invoices/refund/all') return ok(paged(state.invoices.filter(i => i.bookFairId === Number(fairId) && !i.deleted && i.refundAt && (!params.get('paymentType') || i.paymentType === params.get('paymentType'))).sort((a,b) => b.refundAt.localeCompare(a.refundAt) || b.id-a.id).map(summary), params.get('page'), params.get('size')))
   if (route === '/invoices/refund' && method === 'POST') return change(next => {
     const invoice = findInvoice(next, params.get('invoiceNumber'), fairId)
+    if (!payload && invoice.payments?.length) fail('حدد الكتب والمبلغ المردود لكل طريقة دفع')
     const request = payload || { requestId: crypto.randomUUID(), items: invoice.items.filter(i => i.quantity > (i.returnedQuantity || 0)).map(i => ({ itemId: i.id, quantity: i.quantity - (i.returnedQuantity || 0) })), refundAmount: params.has('refundAmount') ? Number(params.get('refundAmount')) : undefined }
     return ok(summary(returnItems(next, invoice, request)))
   })
@@ -365,10 +383,11 @@ export function demoRequest(path, { method = 'GET', body, signal } = {}) {
   })
   if (/^\/invoices\/\d+$/.test(route) && method === 'DELETE') return change(next => { removeInvoice(next, findInvoice(next, route.split('/')[2], fairId)); return ok(null) })
   if (/^\/invoices\/\d+$/.test(route) && method === 'GET') return ok(summary(findInvoice(state, route.split('/')[2], fairId)))
+  if (route === '/reports/top-books') return ok(topBooks(state, Number(fairId)))
   if (route === '/reports/invoices') return ok(state.invoices.filter(i => i.bookFairId === Number(fairId) && !i.deleted
     && (!params.get('date') || i.businessDate === params.get('date') || i.returnHistory?.some(r => r.date === params.get('date')))
     && (!params.get('paymentType') || i.paymentType === params.get('paymentType'))
-    && (!params.get('paymentMethod') || i.paymentMethod === params.get('paymentMethod'))
+    && (!params.get('paymentMethod') || matchesPaymentMethod(i, params.get('paymentMethod')))
     && (!params.get('currency') || i.currency === params.get('currency'))).sort((a,b) => b.id-a.id).map(summary))
   if (route === '/reports/library-payments') return ok(dailyPayments(state, fairId, params.get('date')))
   fail('العملية غير متاحة في نسخة العرض', 404)

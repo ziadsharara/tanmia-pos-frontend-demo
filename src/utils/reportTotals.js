@@ -1,10 +1,29 @@
 import { getInvoicePaidAmount, getInvoiceTotalAmount, getInvoiceRemainingAmount } from './invoicePayments.js'
 
+const methodTotals = { CASH: 'cashCollected', VISA: 'visaCollected', INSTAPAY: 'instapayCollected', VODAFONE_CASH: 'vodafoneCollected' }
+
+export function matchesPaymentMethod(invoice, method) {
+  return invoice.paymentMethod === method || (invoice.payments || []).some(part => part.method === method)
+    || method === 'CASH' && invoice.paymentMethod === 'COUPON' && (invoice.returnHistory || []).some(r => Number(r.cashAmount) > 0)
+}
+
+export function receivedByMethod(invoice, method) {
+  if (invoice.paymentType !== 'DIRECT' || invoice.paymentMethod === 'COUPON') return 0
+  return invoice.payments?.length ? Number(invoice.payments.find(part => part.method === method)?.amount || 0)
+    : invoice.paymentMethod === method ? getInvoicePaidAmount(invoice) : 0
+}
+
+export function refundedByMethod(invoice, history, method) {
+  if (invoice.payments?.length) return history.reduce((sum, operation) =>
+    sum + Number(operation.refunds?.find(part => part.method === method)?.amount || 0), 0)
+  return matchesPaymentMethod(invoice, method) ? history.reduce((sum, operation) => sum + Number(operation.cashAmount || 0), 0) : 0
+}
+
 export function mergeReportInvoices(sales, refunds, filters = {}) {
   const invoices = new Map(sales.map((invoice) => [invoice.id, invoice]))
   refunds.forEach((invoice) => {
     if (filters.paymentType && invoice.paymentType !== filters.paymentType) return
-    if (filters.paymentMethod && invoice.paymentMethod !== filters.paymentMethod && !(filters.paymentMethod === 'CASH' && invoice.paymentMethod === 'COUPON' && (invoice.returnHistory || []).some(r => Number(r.cashAmount) > 0))) return
+    if (filters.paymentMethod && !matchesPaymentMethod(invoice, filters.paymentMethod)) return
     if (filters.currency && invoice.currency !== filters.currency) return
     if (filters.date && invoice.businessDate !== filters.date && invoice.refundAt !== filters.date && !(invoice.returnHistory || []).some(r => r.date === filters.date)) return
     invoices.set(invoice.id, invoice)
@@ -16,7 +35,7 @@ export function calculateReportTotals(invoices, payments = [], accountBalances =
   const totalsByCurrency = new Map()
   const getTotals = (currency) => {
     if (!totalsByCurrency.has(currency)) totalsByCurrency.set(currency, {
-      currency, sales: 0, collected: 0, cashCollected: 0, visaCollected: 0,
+      currency, sales: 0, collected: 0, cashCollected: 0, visaCollected: 0, instapayCollected: 0, vodafoneCollected: 0,
       couponPending: 0, remaining: 0, libraryInvoices: 0, libraryPayments: 0, gifts: 0, returnedValue: 0, returnedGifts: 0, libraryRefunds: 0, refunds: 0, netCollected: 0, libraryBreakdownIncomplete: false,
     })
     return totalsByCurrency.get(currency)
@@ -29,11 +48,14 @@ export function calculateReportTotals(invoices, payments = [], accountBalances =
     const history = invoice.returnHistory?.length ? invoice.returnHistory : invoice.paymentStatus === 'REFUND'
       ? [{ date: invoice.refundAt, value, cashAmount: invoice.paymentType === 'WHOLESALE_CREDIT' ? Number(invoice.libraryRefundAmount || 0) : collected }] : []
     const selectedReturns = daily && date ? history.filter(r => r.date === date) : history
-    const returnedValue = selectedReturns.reduce((sum, r) => sum + Number(r.value || 0), 0)
-    const refunded = selectedReturns.reduce((sum, r) => sum + Number(r.cashAmount || 0), 0)
+    const received = paymentMethod ? receivedByMethod(invoice, paymentMethod) : collected
+    const refunded = paymentMethod ? refundedByMethod(invoice, selectedReturns, paymentMethod)
+      : selectedReturns.reduce((sum, r) => sum + Number(r.cashAmount || 0), 0)
+    const returnedValue = paymentMethod ? refunded : selectedReturns.reduce((sum, r) => sum + Number(r.value || 0), 0)
     const saleOnDate = !daily || (date && invoice.businessDate ? invoice.businessDate === date : history.length === 0)
     if (saleOnDate && !invoice.deleted && !(paymentMethod === 'CASH' && invoice.paymentMethod === 'COUPON')) {
-      const salesValue = daily ? value : Math.max(0, value - returnedValue)
+      const grossValue = paymentMethod ? received : value
+      const salesValue = daily ? grossValue : Math.max(0, grossValue - returnedValue)
       if (invoice.paymentType === 'GIFT') totals.gifts += salesValue
       else totals.sales += salesValue
       if (invoice.paymentMethod === 'COUPON') totals.couponPending += getInvoiceRemainingAmount(invoice, daily ? date : null)
@@ -41,10 +63,11 @@ export function calculateReportTotals(invoices, payments = [], accountBalances =
         totals.libraryInvoices += value
         totals.remaining += value
       }
-      totals.collected += collected
-      totals.netCollected += collected
-      if (invoice.paymentType === 'DIRECT' && invoice.paymentMethod === 'CASH') totals.cashCollected += collected
-      if (invoice.paymentType === 'DIRECT' && invoice.paymentMethod === 'VISA') totals.visaCollected += collected
+      totals.collected += received
+      totals.netCollected += received
+      for (const [method, metric] of Object.entries(methodTotals)) {
+        if (!paymentMethod || paymentMethod === method) totals[metric] += receivedByMethod(invoice, method)
+      }
     }
     if (invoice.paymentType === 'GIFT') totals.returnedGifts += returnedValue
     else totals.returnedValue += returnedValue

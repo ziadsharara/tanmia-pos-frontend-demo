@@ -25,6 +25,64 @@ test('fresh seed supports coupon screens and return details without a server', (
   assert.ok(invoice.returnHistory.length)
   assert.ok(invoice.items.every(i => i.returnLineValue != null))
 })
+test('split invoices keep their payments, cashier refunds, and book search across the local API', async () => {
+  const main = state().books.find(b => b.bookFairId === 2 && b.quantity > 10 && b.price > 0)
+  const total = main.price * 3
+  const payments = [{ method: 'CASH', amount: main.price }, { method: 'VODAFONE_CASH', amount: main.price * 2 }]
+  const payload = { items: [{ bookId: main.id, quantity: 3 }], payments }
+  const invoice = create(null, payload)
+  assert.deepEqual(invoice.payments, payments)
+  assert.throws(() => create(null, { ...payload, payments: [{ method: 'CASH', amount: total }] }))
+
+  const extra = state().books.find(b => b.bookFairId === 2 && b.id !== main.id && b.quantity > 10 && b.price > 0
+    && !state().invoices.some(i => i.bookFairId === 2 && i.items.some(item => item.bookCode === b.code)))
+  const edited = api(`/invoices/${invoice.id}/edit?bookFairId=2`, {
+    businessDate: invoice.businessDate, currency: 'LYD', paymentType: 'DIRECT', paymentMethod: null,
+    items: [...payload.items, { bookId: extra.id, quantity: 1 }],
+    payments: [payments[0], { method: 'VODAFONE_CASH', amount: payments[1].amount + extra.price }],
+  }, 'PUT')
+  assert.equal(new Set(edited.items.map(item => item.id)).size, 2)
+  assert.deepEqual(get(`/invoices/fetchAll?bookFairId=2&search=${encodeURIComponent(extra.code)}`).content.map(i => i.id), [invoice.id])
+  assert.equal(get('/reports/invoices?bookFairId=2&paymentMethod=VODAFONE_CASH').some(i => i.id === invoice.id), true)
+  assert.equal(get('/reports/invoices?bookFairId=2&paymentMethod=COUPON').some(i => i.id === invoice.id), false)
+
+  const refundUrl = `/invoices/refund?bookFairId=2&invoiceNumber=${invoice.invoiceNumber}`
+  const returned = { requestId: 'split-refund', items: [{ itemId: invoice.items[0].id, quantity: 1 }],
+    refunds: [{ method: 'VODAFONE_CASH', amount: main.price }] }
+  assert.throws(() => api(refundUrl, { ...returned, refunds: [{ method: 'INSTAPAY', amount: main.price }] }))
+  const result = api(refundUrl, returned)
+  assert.deepEqual(result.returnHistory[0].refunds, returned.refunds)
+  assert.equal(api(refundUrl, returned).returnHistory.length, 1)
+  const revised = api(`/invoices/${invoice.id}/returns/split-refund?bookFairId=2`, {
+    ...returned, requestId: 'retender', expectedRevision: 0, date: businessToday(), refunds: [{ method: 'CASH', amount: main.price }],
+  }, 'PUT')
+  assert.equal(revised.returnHistory[0].cashAmount, main.price)
+  assert.deepEqual(revised.returnHistory[0].revisions[0].refunds, returned.refunds)
+
+  const { default: ExcelJS } = await import('exceljs')
+  const workbook = new ExcelJS.Workbook()
+  await workbook.xlsx.load(await (await exportDemoReport('/reports/export?bookFairId=2&reportType=DIRECT_VODAFONE_CASH')).arrayBuffer())
+  const sales = workbook.getWorksheet('البيع بفودافون كاش')
+  const line = sales.getRows(3, sales.rowCount - 2).find(row => row.getCell(1).value === invoice.invoiceNumber)
+  assert.equal(line.getCell(7).value, payments[1].amount + extra.price)
+  assert.equal(line.getCell(11).value, 0)
+})
+
+test('best sellers rank by net copies and export the same top twenty', async () => {
+  const ranked = get('/reports/top-books?bookFairId=2')
+  assert.equal(ranked.length, 20)
+  assert.ok(ranked.every((row, index) => row.netQuantity === row.soldQuantity - row.returnedQuantity
+    && (index === 0 || ranked[index - 1].netQuantity >= row.netQuantity)))
+  assert.ok(ranked.every(row => state().books.some(b => b.bookFairId === 2 && b.id === row.bookId)))
+  const { default: ExcelJS } = await import('exceljs')
+  const workbook = new ExcelJS.Workbook()
+  await workbook.xlsx.load(await (await exportDemoReport('/reports/export?bookFairId=2&reportType=TOP_BOOKS')).arrayBuffer())
+  const sheet = workbook.worksheets[0]
+  assert.equal(sheet.rowCount, 22)
+  assert.deepEqual(sheet.getRow(3).values.slice(1), [1, ranked[0].bookName, ranked[0].bookCode,
+    ranked[0].soldQuantity, ranked[0].returnedQuantity, ranked[0].netQuantity])
+})
+
 test('v5 storage upgrade preserves visitor records and creates account receipts exactly once', () => {
   const existing = state(); existing.version = 5; delete existing.entries; delete existing.payments; delete existing.nextEntryId
   existing.invoices[0].notes = 'visitor note'

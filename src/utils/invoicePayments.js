@@ -9,6 +9,7 @@ export function getInvoicePaidAmount(invoice) {
 
   if (invoice.paymentType === 'WHOLESALE_CREDIT') return 0
 
+  if (invoice.payments?.length) return invoice.payments.reduce((sum, part) => sum + toAmount(part.amount), 0)
   return invoice.amountDue != null
     ? toAmount(invoice.amountDue)
     : toAmount(invoice.totalAmountAfterDiscounts)

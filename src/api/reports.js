@@ -9,6 +9,11 @@ export function fetchReportInvoices({ bookFairId, date, paymentType, paymentMeth
   return request(`/reports/invoices?${params}`, { signal })
 }
 
+export function fetchTopBooks({ bookFairId, signal }) {
+  const params = new URLSearchParams({ bookFairId: String(bookFairId) })
+  return request(`/reports/top-books?${params}`, { signal })
+}
+
 export function fetchDailyLibraryPayments({ bookFairId, date, signal } = {}) {
   const params = new URLSearchParams({ bookFairId: String(bookFairId) })
   if (date) params.set('date', date)

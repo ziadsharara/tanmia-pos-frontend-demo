@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { fetchBookById, fetchBooks } from '../../api/books.js'
+import { fetchBookById } from '../../api/books.js'
 import { fetchInvoiceById, updateInvoice } from '../../api/invoices.js'
 import { formatMoney, getCurrencyName } from '../../utils/currency.js'
 import { toArabicToastMessage } from '../../utils/messages.js'
@@ -7,6 +7,9 @@ import { Icon } from '../ui/Icon.jsx'
 import { Notice } from '../ui/Notice.jsx'
 import { useDialogA11y } from '../ui/useDialogA11y.js'
 import { InvoiceCart } from './InvoiceCart.jsx'
+import { EditInvoiceBookPicker } from './EditInvoiceBookPicker.jsx'
+import { PaymentAllocationFields } from './PaymentAllocationFields.jsx'
+import { allocationValues, paymentOptions, paymentParts, validPaymentParts } from '../../utils/paymentAllocations.js'
 
 const roundMoney = (value) => Math.round((value + Number.EPSILON) * 100) / 100
 
@@ -57,12 +60,11 @@ export function EditInvoiceModal({ invoiceId, bookFairId, localCurrency, onClose
   const [businessDate, setBusinessDate] = useState('')
   const [paymentType, setPaymentType] = useState('')
   const [paymentMethod, setPaymentMethod] = useState('')
+  const [paymentAmounts, setPaymentAmounts] = useState({})
   const [libraryName, setLibraryName] = useState('')
   const [notes, setNotes] = useState('')
   const [billPercentage, setBillPercentage] = useState('0')
   const [billFixed, setBillFixed] = useState('0')
-  const [search, setSearch] = useState('')
-  const [searchState, setSearchState] = useState({ status: 'idle', books: [] })
   const [saveState, setSaveState] = useState({ status: 'idle', error: '' })
   const isBusy = saveState.status === 'saving'
   const dialogRef = useDialogA11y(true, onClose, !isBusy)
@@ -93,7 +95,8 @@ export function EditInvoiceModal({ invoiceId, bookFairId, localCurrency, onClose
         setCurrency(invoice.currency)
         setBusinessDate(invoice.businessDate || '')
         setPaymentType(invoice.paymentType)
-        setPaymentMethod(invoice.paymentMethod || '')
+        setPaymentMethod(invoice.payments?.length ? 'SPLIT' : invoice.paymentMethod || '')
+        setPaymentAmounts(allocationValues(invoice.payments))
         setLibraryName(invoice.libraryName || '')
         setNotes(invoice.notes || '')
         setBillPercentage(String(invoice.invoiceDiscountPercentage ?? 0))
@@ -106,28 +109,12 @@ export function EditInvoiceModal({ invoiceId, bookFairId, localCurrency, onClose
     return () => controller.abort()
   }, [invoiceId, bookFairId])
 
-  useEffect(() => {
-    const term = search.trim()
-    if (!term || state.status !== 'ready') {
-      setSearchState({ status: 'idle', books: [] })
-      return undefined
-    }
-    const controller = new AbortController()
-    const timeoutId = window.setTimeout(() => {
-      setSearchState({ status: 'loading', books: [] })
-      fetchBooks({ bookFairId, search: term, page: 0, size: 25, signal: controller.signal })
-        .then((response) => setSearchState({ status: 'ready', books: response.data?.content || [] }))
-        .catch((error) => { if (error.name !== 'AbortError') setSearchState({ status: 'error', books: [] }) })
-    }, 180)
-    return () => { window.clearTimeout(timeoutId); controller.abort() }
-  }, [search, bookFairId, state.status])
-
   const calculation = useMemo(() => calculateInvoice(currency, state.invoice?.currency, cart, billPercentage, billFixed),
     [currency, state.invoice?.currency, cart, billPercentage, billFixed])
   const postedLibraryInvoice = state.invoice?.paymentType === 'WHOLESALE_CREDIT'
   const currencyOptions = [...new Set([state.invoice?.currency, localCurrency?.code, 'USD'].filter(Boolean))]
   const canSave = state.status === 'ready' && businessDate && calculation
-    && (paymentType !== 'DIRECT' || Boolean(paymentMethod))
+    && (paymentType !== 'DIRECT' || Boolean(paymentMethod) && (paymentMethod !== 'SPLIT' || validPaymentParts(paymentAmounts, calculation.total, 2)))
     && (paymentType !== 'WHOLESALE_CREDIT' || libraryName.trim())
 
   const addBook = (book) => {
@@ -136,16 +123,15 @@ export function EditInvoiceModal({ invoiceId, bookFairId, localCurrency, onClose
     setCart((current) => {
       const existing = current.find((item) => item.book.id === book.id)
       if (existing) return Number(existing.quantity) >= available ? current
-        : current.map((item) => item.book.id === book.id ? { ...item, quantity: String(Number(item.quantity) + 1) } : item)
+        : [{ ...existing, quantity: String(Number(existing.quantity) + 1) }, ...current.filter(item => item.book.id !== book.id)]
       if (available < 1) return current
-      return [...current, {
+      return [{
         book: { ...book, quantity: available, name: original?.bookName || book.name, author: original?.bookAuthor || book.author, code: original?.bookCode || book.code },
         savedUnitPrice: original?.unitPrice,
         originalQuantity: Number(state.originalQuantities[book.id] || 0),
         quantity: '1', discountPercentage: '0', fixedDiscountAmount: '0',
-      }]
+      }, ...current]
     })
-    setSearch('')
     setSaveState({ status: 'idle', error: '' })
   }
 
@@ -159,7 +145,8 @@ export function EditInvoiceModal({ invoiceId, bookFairId, localCurrency, onClose
         businessDate,
         notes: notes.trim() || null,
         paymentType,
-        paymentMethod: paymentType === 'DIRECT' ? paymentMethod || null : null,
+        paymentMethod: paymentType === 'DIRECT' && paymentMethod !== 'SPLIT' ? paymentMethod || null : null,
+        payments: paymentType === 'DIRECT' && paymentMethod === 'SPLIT' ? paymentParts(paymentAmounts) : null,
         libraryName: paymentType === 'WHOLESALE_CREDIT' ? libraryName.trim() : null,
         billDiscountPercentage: Number(billPercentage || 0),
         billFixedDiscountAmount: Number(billFixed || 0),
@@ -186,19 +173,15 @@ export function EditInvoiceModal({ invoiceId, bookFairId, localCurrency, onClose
           <div className="invoice-edit-modal__meta"><span>رقم الفاتورة <bdi dir="ltr">{state.invoice.invoiceNumber}</bdi></span><span>نوع البيع: {state.invoice.paymentType === 'DIRECT' ? 'مباشر' : state.invoice.paymentType === 'GIFT' ? 'هدية' : 'آجل'}</span></div>
           <Notice tone="info" title="تحديث الفاتورة والحساب">تعديل قيمة فاتورة المكتبة بيسجل فرق القيمة في كشف الحساب. بيانات المكتبة والعملة ونوع البيع وتاريخ الفاتورة المحفوظة لا تتغير.</Notice>
           <label className="form-field invoice-edit-modal__date"><span>تاريخ الفاتورة التجاري</span><input name="invoice-business-date" type="date" dir="ltr" required value={businessDate} disabled={isBusy || postedLibraryInvoice} onChange={(event) => { setBusinessDate(event.target.value); setSaveState({ status: 'idle', error: '' }) }} /></label>
-          <div className="book-lookup invoice-edit-modal__search"><Icon name="search" size={20} /><input autoFocus type="search" value={search} disabled={isBusy} onChange={(event) => setSearch(event.target.value)} placeholder="ابحث بأي جزء من اسم الكتاب أو الكود أو الرقم…" aria-label="البحث عن كتاب لإضافته" /></div>
-          {searchState.status === 'loading' && <span className="invoice-edit-modal__search-status">جاري البحث...</span>}
-          {searchState.status === 'error' && <span className="invoice-edit-modal__search-status">تعذر البحث. حاول تاني.</span>}
-          {searchState.status === 'ready' && <div className="book-suggestions invoice-edit-modal__suggestions">{searchState.books.length ? searchState.books.map((book) => {
-            const available = Number(book.quantity) + Number(state.originalQuantities[book.id] || 0)
-            const inCart = Number(cart.find((line) => line.book.id === book.id)?.quantity || 0)
-            return <button type="button" key={book.id} disabled={isBusy || inCart >= available} onClick={() => addBook(book)}><span><strong>{book.name}</strong><small>{book.author} · <bdi dir="ltr">{book.code}</bdi></small></span><span className="suggestion-stock">المخزون {book.quantity} · يمكن إضافة {Math.max(0, available - inCart)}</span></button>
-          }) : <div className="book-suggestions__empty">مفيش كتب مطابقة.</div>}</div>}
+          <EditInvoiceBookPicker bookFairId={bookFairId} originalQuantities={state.originalQuantities}
+            cart={cart} disabled={isBusy} onAdd={addBook} />
           <InvoiceCart items={cart} currency={currency} calculation={{ items: calculation?.items || [] }} disabled={isBusy} onChange={(bookId, field, value) => { setCart((current) => current.map((line) => line.book.id === bookId ? { ...line, [field]: value } : line)); setSaveState({ status: 'idle', error: '' }) }} onRemove={(bookId) => { setCart((current) => current.filter((line) => line.book.id !== bookId)); setSaveState({ status: 'idle', error: '' }) }} localCurrency={localCurrency} />
           <div className="book-form__grid invoice-edit-modal__fields">
             <label className="form-field"><span>عملة الفاتورة</span><select value={currency} disabled={isBusy || postedLibraryInvoice} onChange={(event) => { setCurrency(event.target.value); setSaveState({ status: 'idle', error: '' }) }}>{currencyOptions.map((code) => <option key={code} value={code}>{getCurrencyName(code, localCurrency)}</option>)}</select></label>
             <label className="form-field"><span>نوع البيع</span><select value={paymentType} disabled={isBusy || postedLibraryInvoice} onChange={(event) => { setPaymentType(event.target.value); setPaymentMethod(''); setSaveState({ status: 'idle', error: '' }) }}><option value="DIRECT">بيع مباشر</option><option value="WHOLESALE_CREDIT">بيع آجل لمكتبة</option><option value="GIFT">هدية</option></select></label>
-            {paymentType === 'DIRECT' && <label className="form-field"><span>طريقة الدفع</span><select value={paymentMethod} disabled={isBusy} required onChange={(event) => { setPaymentMethod(event.target.value); setSaveState({ status: 'idle', error: '' }) }}><option value="">اختر طريقة الدفع</option><option value="CASH">نقدي</option><option value="VISA">فيزا</option><option value="COUPON">كوبون</option></select></label>}
+            {paymentType === 'DIRECT' && <label className="form-field"><span>طريقة الدفع</span><select value={paymentMethod} disabled={isBusy} required onChange={(event) => { setPaymentMethod(event.target.value); setSaveState({ status: 'idle', error: '' }) }}><option value="">اختر طريقة الدفع</option>{paymentOptions.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}</select></label>}
+            {paymentType === 'DIRECT' && paymentMethod === 'SPLIT' && <PaymentAllocationFields amounts={paymentAmounts}
+              onChange={setPaymentAmounts} total={calculation?.total} currency={currency} localCurrency={localCurrency} disabled={isBusy} />}
             {paymentType === 'WHOLESALE_CREDIT' && <label className="form-field"><span>اسم المكتبة</span><input type="text" value={libraryName} disabled={isBusy || postedLibraryInvoice} required onChange={(event) => { setLibraryName(event.target.value); setSaveState({ status: 'idle', error: '' }) }} /></label>}
             <label className="form-field"><span>خصم الفاتورة %</span><input type="number" dir="ltr" min="0" max="100" step="0.01" value={billPercentage} disabled={isBusy} onChange={(event) => { setBillPercentage(event.target.value); setSaveState({ status: 'idle', error: '' }) }} /></label>
             <label className="form-field"><span>خصم ثابت ({getCurrencyName(currency, localCurrency)})</span><input type="number" dir="ltr" min="0" step="0.01" value={billFixed} disabled={isBusy} onChange={(event) => { setBillFixed(event.target.value); setSaveState({ status: 'idle', error: '' }) }} /></label>

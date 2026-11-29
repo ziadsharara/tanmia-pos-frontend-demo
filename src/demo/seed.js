@@ -67,6 +67,19 @@ export function createSeedData() {
     for (let number = 0; number < 30; number += 1) {
       const selection = [choices[number * 2], choices[number * 2 + 1]]
       const invoice = makeInvoice(invoices.length + 1, fair, selection, number)
+      const splitExample = fair.country === 'LIBYA' && number === 8
+      if (splitExample) {
+        const total = Math.round(invoice.totalAmountAfterDiscounts * 100)
+        const cash = Math.round(total * 0.6)
+        invoice.paymentMethod = null
+        invoice.payments = [{ method: 'CASH', amount: cash / 100 }, { method: 'INSTAPAY', amount: (total - cash) / 100 }]
+        invoice.notes = 'فاتورة تجريبية بدفع مقسّم بين النقدي وإنستاباي'
+        invoice.businessDate = daysAgo(0)
+      }
+      if (fair.country === 'LIBYA' && [10, 15].includes(number)) {
+        invoice.paymentMethod = number === 10 ? 'INSTAPAY' : 'VODAFONE_CASH'
+        invoice.businessDate = daysAgo(0)
+      }
       if (number === 5) {
         const delayedPayment = Math.round(invoice.totalAmountAfterDiscounts * 0.4 * 100) / 100
         invoice.libraryPayments.push({ id: invoice.id * 10 + 1, amount: delayedPayment,
@@ -78,12 +91,19 @@ export function createSeedData() {
       }
       if (invoice.paymentMethod === 'COUPON') invoice.paymentStatus = invoice.couponCollections.length ? 'PARTIALLY_PAID' : 'UNPAID'
       if (invoice.paymentStatus === 'REFUND') invoice.returnHistory = [{ id: `seed-return-${invoice.id}`, date: invoice.refundAt, value: invoice.totalAmountAfterDiscounts, cashAmount: invoice.paymentType === 'GIFT' || invoice.paymentMethod === 'COUPON' ? 0 : invoice.amountDue, revision: 0, revisions: [], notes: 'مرتجع تجريبي كامل', items: invoice.items.map(i => ({ itemId: i.id, bookName: i.bookName, bookCode: i.bookCode, quantity: i.quantity, value: i.totalAmountAfterDiscount })) }]
-      if ([1, 2, 4, 28].includes(number)) {
+      if (splitExample || [1, 2, 4, 28].includes(number)) {
         const item = invoice.items[1]
         const value = Math.round(item.totalAmountAfterDiscount / item.quantity * 100) / 100
         item.returnedQuantity = 1
         const cash = invoice.paymentType === 'GIFT' || invoice.paymentMethod === 'COUPON' ? 0 : invoice.paymentType === 'WHOLESALE_CREDIT' ? Math.round(Math.min(value, paidAmount(invoice)) / 2 * 100) / 100 : value
         invoice.returnHistory = [{ id: `seed-partial-${invoice.id}`, date: invoice.businessDate, value, cashAmount: cash, revision: 0, revisions: [], notes: 'مرتجع جزئي تجريبي مع ملاحظة', items: [{ itemId: item.id, bookName: item.bookName, bookCode: item.bookCode, quantity: 1, value }] }]
+        if (splitExample) {
+          const cashPart = Math.min(Math.round(cash * 50), Math.round(invoice.payments[0].amount * 100))
+          const remainder = Math.round(cash * 100) - cashPart
+          invoice.returnHistory[0].refunds = [
+            { method: 'CASH', amount: cashPart / 100 }, { method: 'INSTAPAY', amount: remainder / 100 },
+          ].filter(part => part.amount > 0)
+        }
         invoice.refundAt = invoice.businessDate
       }
       invoices.push(invoice)

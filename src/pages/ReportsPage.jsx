@@ -3,7 +3,7 @@ import { fetchCouponReceipts } from '../api/invoices.js'
 import { EditInvoiceModal } from '../components/invoices/EditInvoiceModal.jsx'
 import { useEffect, useMemo, useState } from 'react'
 import { fetchLibraryBalances } from '../api/libraries.js'
-import { exportReport, fetchDailyLibraryPayments, fetchReportInvoices, fetchReportRefundInvoices } from '../api/reports.js'
+import { exportReport, fetchDailyLibraryPayments, fetchReportInvoices, fetchReportRefundInvoices, fetchTopBooks } from '../api/reports.js'
 import { ReportMoney } from '../components/invoices/InvoiceBooks.jsx'
 import { InvoiceDetailsOverlay } from '../components/invoices/InvoiceDetailsOverlay.jsx'
 import { InvoicesTable } from '../components/invoices/InvoicesTable.jsx'
@@ -17,15 +17,19 @@ import { TablePagination } from '../components/ui/TablePagination.jsx'
 import { useInvoiceDetails } from '../hooks/useInvoiceDetails.js'
 import { getLocalCurrencySalesReportName } from '../utils/currency.js'
 import { toArabicToastMessage } from '../utils/messages.js'
-import { calculateReportTotals, mergeReportInvoices } from '../utils/reportTotals.js'
+import { paymentLabels, reportPaymentMethods } from '../utils/paymentAllocations.js'
+import { calculateReportTotals, matchesPaymentMethod, mergeReportInvoices } from '../utils/reportTotals.js'
 
 const REPORT_PAGE_SIZE = 5
 const PAYMENT_PAGE_SIZE = 5
 const exportTypes = {
   'reports-dashboard': 'DASHBOARD',
   'reports-daily': 'DAILY',
+  'reports-top-books': 'TOP_BOOKS',
   'reports-cash': 'DIRECT_CASH',
   'reports-visa': 'DIRECT_VISA',
+  'reports-instapay': 'DIRECT_INSTAPAY',
+  'reports-vodafone-cash': 'DIRECT_VODAFONE_CASH',
   'reports-libraries': 'LIBRARIES',
   'reports-gifts': 'GIFTS',
   'reports-refunds': 'REFUNDS',
@@ -37,8 +41,11 @@ const exportTypes = {
 const reportNavigation = [
   ['reports-dashboard', 'نظرة عامة'],
   ['reports-daily', 'يومي'],
+  ['reports-top-books', 'أكثر 20 كتابًا مبيعًا'],
   ['reports-cash', 'فواتير نقدي'],
   ['reports-visa', 'فواتير فيزا'],
+  ['reports-instapay', 'إنستاباي'],
+  ['reports-vodafone-cash', 'فودافون كاش'],
   ['reports-libraries', 'المكتبات'],
   ['reports-gifts', 'الهدايا'],
   ['reports-coupons', 'الكوبونات'],
@@ -55,11 +62,16 @@ function getToday() {
 }
 
 function getReportDetails(reportPage, localCurrency) {
+  const method = reportPaymentMethods[reportPage]
+  if (method) {
+    return { title: `البيع المباشر · ${paymentLabels[method]}`,
+      description: 'التحصيل والرد يخصان طريقة الدفع المختارة.',
+      empty: 'مفيش فواتير بيع مباشر بطريقة الدفع دي في المعرض.' }
+  }
   const reports = {
     'reports-dashboard': { title: 'لوحة التقارير', description: 'ملخص حركة المبيعات والدفع والمرتجعات في المعرض.', empty: 'مفيش فواتير محفوظة في المعرض ده.' },
     'reports-daily': { title: 'التقارير اليومية', description: 'راجع مبيعات اليوم ودفعات المكتبات والمبالغ المردودة فيه. صافي التحصيل = المحصل فعلياً − المبالغ المرتجعة.', empty: 'مفيش فواتير أو مرتجعات في التاريخ المحدد.' },
-    'reports-cash': { title: 'فواتير البيع المباشر النقدي', description: 'راجع فواتير البيع المباشر المدفوعة نقداً وإجمالياتها.', empty: 'مفيش فواتير بيع مباشر مدفوعة نقداً في المعرض ده.' },
-    'reports-visa': { title: 'فواتير البيع المباشر بالفيزا', description: 'راجع فواتير البيع المباشر المدفوعة بالفيزا وإجمالياتها.', empty: 'مفيش فواتير بيع مباشر مدفوعة بالفيزا في المعرض ده.' },
+    'reports-top-books': { title: 'أكثر 20 كتابًا مبيعًا', description: 'ترتيب الكتب في المعرض حسب صافي النسخ المباعة بعد المرتجعات.', empty: 'مفيش كتب بصافي مبيعات في المعرض ده.' },
     'reports-libraries': { title: 'مبيعات المكتبات', description: 'راجع مبيعات المكتبات ودفعاتها. تفاصيل الحساب والتحصيل في حسابات المكتبات.', empty: 'مفيش فواتير بيع آجل للمكتبات في المعرض ده.' },
     'reports-coupons': { title: 'تقارير الكوبونات', description: 'فواتير الكوبونات والمستحق على إدارة المعرض والتحصيلات والمرتجعات.', empty: 'مفيش فواتير كوبونات في المعرض ده.' },
     'reports-gifts': { title: 'تقارير الهدايا', description: 'راجع فواتير الهدايا وقيمتها بدون احتسابها كإيراد.', empty: 'مفيش فواتير هدايا في المعرض ده.' },
@@ -72,8 +84,7 @@ function getReportDetails(reportPage, localCurrency) {
 
 function getReportFilters(reportPage, activeBookFair, date) {
   if (reportPage === 'reports-daily') return { date }
-  if (reportPage === 'reports-cash') return { paymentType: 'DIRECT', paymentMethod: 'CASH' }
-  if (reportPage === 'reports-visa') return { paymentType: 'DIRECT', paymentMethod: 'VISA' }
+  if (reportPaymentMethods[reportPage]) return { paymentType: 'DIRECT', paymentMethod: reportPaymentMethods[reportPage] }
   if (reportPage === 'reports-coupons') return { paymentType: 'DIRECT', paymentMethod: 'COUPON' }
   if (reportPage === 'reports-libraries') return { paymentType: 'WHOLESALE_CREDIT' }
   if (reportPage === 'reports-gifts') return { paymentType: 'GIFT' }
@@ -95,7 +106,11 @@ export function ReportsPage({ reportPage, activeBookFair, localCurrency, dataVer
   const [editingInvoiceId, setEditingInvoiceId] = useState(null)
   const { detail, openInvoice, closeInvoice } = useInvoiceDetails(activeBookFair?.id)
   const report = getReportDetails(reportPage, localCurrency)
-  const navigation = reportNavigation.map(([route, label]) => [route, route === 'reports-local-currency' ? localCurrency?.nameAr || label : label])
+  const topBooksMode = reportPage === 'reports-top-books'
+  const navigation = reportNavigation.map(([value, label]) => ({
+    value, label: value === 'reports-local-currency' ? localCurrency?.nameAr || label : label,
+  }))
+  const selectReport = (route) => { window.location.hash = route }
 
   useEffect(() => {
     setPage(0)
@@ -116,26 +131,32 @@ export function ReportsPage({ reportPage, activeBookFair, localCurrency, dataVer
     const filters = getReportFilters(reportPage, activeBookFair, date)
     setState({ status: 'loading', data: null })
     const includesAccounts = ['reports-dashboard', 'reports-daily', 'reports-libraries', 'reports-local-currency', 'reports-dollar'].includes(reportPage)
-    const invoiceRequest = reportPage === 'reports-refunds'
-      ? fetchReportRefundInvoices({ bookFairId: activeBookFair.id, signal: controller.signal })
-      : Promise.all([
-          fetchReportInvoices({ bookFairId: activeBookFair.id, ...filters, signal: controller.signal }).then((response) => response.data || []),
-          fetchReportRefundInvoices({ bookFairId: activeBookFair.id, signal: controller.signal }),
-        ]).then(([sales, refunds]) => mergeReportInvoices(sales, refunds, filters))
-    const reportRequest = Promise.all([
-      invoiceRequest,
-      !['reports-libraries', 'reports-gifts', 'reports-refunds'].includes(reportPage)
-        ? fetchCouponReceipts({ bookFairId: activeBookFair.id, date: reportPage === 'reports-daily' ? date : undefined, signal: controller.signal }).then(response => response.data || []) : [],
-      includesAccounts ? fetchDailyLibraryPayments({ bookFairId: activeBookFair.id,
-        date: reportPage === 'reports-daily' ? date : undefined, signal: controller.signal }).then((response) => response.data || []) : [],
-      includesAccounts && reportPage !== 'reports-daily'
-        ? fetchLibraryBalances({ bookFairId: activeBookFair.id, signal: controller.signal }).then((response) => response.data || []) : null,
-    ]).then(([invoices, couponReceipts, payments, balances]) => ({
-      couponReceipts,
-      invoices,
-      payments: filters.currency ? payments.filter((payment) => payment.currency === filters.currency) : payments,
-      balances: filters.currency && balances ? balances.filter((balance) => balance.currency === filters.currency) : balances,
-    }))
+    const reportRequest = reportPage === 'reports-top-books'
+      ? fetchTopBooks({ bookFairId: activeBookFair.id, signal: controller.signal }).then(response => ({ topBooks: response.data || [] }))
+      : loadInvoiceReport()
+
+    function loadInvoiceReport() {
+      const invoiceRequest = reportPage === 'reports-refunds'
+        ? fetchReportRefundInvoices({ bookFairId: activeBookFair.id, signal: controller.signal })
+        : Promise.all([
+            fetchReportInvoices({ bookFairId: activeBookFair.id, ...filters, signal: controller.signal }).then(response => response.data || []),
+            fetchReportRefundInvoices({ bookFairId: activeBookFair.id, signal: controller.signal }),
+          ]).then(([sales, refunds]) => mergeReportInvoices(sales, refunds, filters))
+      return Promise.all([
+        invoiceRequest,
+        !['reports-libraries', 'reports-gifts', 'reports-refunds'].includes(reportPage)
+          ? fetchCouponReceipts({ bookFairId: activeBookFair.id, date: reportPage === 'reports-daily' ? date : undefined, signal: controller.signal }).then(response => response.data || []) : [],
+        includesAccounts ? fetchDailyLibraryPayments({ bookFairId: activeBookFair.id,
+          date: reportPage === 'reports-daily' ? date : undefined, signal: controller.signal }).then(response => response.data || []) : [],
+        includesAccounts && reportPage !== 'reports-daily'
+          ? fetchLibraryBalances({ bookFairId: activeBookFair.id, signal: controller.signal }).then(response => response.data || []) : null,
+      ]).then(([invoices, couponReceipts, payments, balances]) => ({
+        couponReceipts,
+        invoices,
+        payments: filters.currency ? payments.filter(payment => payment.currency === filters.currency) : payments,
+        balances: filters.currency && balances ? balances.filter(balance => balance.currency === filters.currency) : balances,
+      }))
+    }
 
     reportRequest
       .then((data) => setState({ status: 'ready', data }))
@@ -161,9 +182,9 @@ export function ReportsPage({ reportPage, activeBookFair, localCurrency, dataVer
   const invoices = useMemo(() => {
     const data = Array.isArray(state.data) ? state.data : state.data?.invoices
     if (!Array.isArray(data)) return []
-    const paymentMethod = reportPage === 'reports-cash' ? 'CASH' : reportPage === 'reports-visa' ? 'VISA' : null
+    const paymentMethod = reportPaymentMethods[reportPage]
     const matchingInvoices = paymentMethod
-      ? data.filter((invoice) => invoice.paymentType === 'DIRECT' && (invoice.paymentMethod === paymentMethod || paymentMethod === 'CASH' && invoice.paymentMethod === 'COUPON' && (invoice.returnHistory || []).some(r => Number(r.cashAmount) > 0)))
+      ? data.filter(invoice => invoice.paymentType === 'DIRECT' && matchesPaymentMethod(invoice, paymentMethod))
       : data
     return [...matchingInvoices].sort((first, second) => {
       const dateField = reportPage === 'reports-refunds' ? 'refundAt' : 'businessDate'
@@ -171,12 +192,13 @@ export function ReportsPage({ reportPage, activeBookFair, localCurrency, dataVer
       return dateOrder || Number(second.id || 0) - Number(first.id || 0)
     })
   }, [state.data, reportPage])
+  const topBooks = state.data?.topBooks || []
+  const rowCount = topBooksMode ? topBooks.length : invoices.length
   const totalPages = Math.ceil(invoices.length / REPORT_PAGE_SIZE)
   const couponReceipts = useMemo(() => (state.data?.couponReceipts || []).filter(receipt =>
     (!['reports-local-currency', 'reports-dollar'].includes(reportPage) || receipt.currency === (reportPage === 'reports-dollar' ? 'USD' : activeBookFair?.primaryCurrency))
-    && (reportPage !== 'reports-cash' || receipt.collection.paymentMethod === 'CASH')
-    && (reportPage !== 'reports-visa' || receipt.collection.paymentMethod === 'VISA')), [state.data, reportPage, activeBookFair?.primaryCurrency])
-  const reportTotals = useMemo(() => calculateReportTotals(invoices, dailyPayments, accountBalances, { daily: reportPage === 'reports-daily', date, couponReceipts, paymentMethod: reportPage === 'reports-cash' ? 'CASH' : reportPage === 'reports-visa' ? 'VISA' : null }), [invoices, dailyPayments, accountBalances, reportPage, date, couponReceipts])
+    && (!reportPaymentMethods[reportPage] || receipt.collection.paymentMethod === reportPaymentMethods[reportPage])), [state.data, reportPage, activeBookFair?.primaryCurrency])
+  const reportTotals = useMemo(() => calculateReportTotals(invoices, dailyPayments, accountBalances, { daily: reportPage === 'reports-daily', date, couponReceipts, paymentMethod: reportPaymentMethods[reportPage] || null }), [invoices, dailyPayments, accountBalances, reportPage, date, couponReceipts])
   const visibleInvoices = invoices.slice(page * REPORT_PAGE_SIZE, (page + 1) * REPORT_PAGE_SIZE)
   const pageData = {
     number: page,
@@ -234,13 +256,13 @@ export function ReportsPage({ reportPage, activeBookFair, localCurrency, dataVer
       {toast && <Toast tone={toast.tone} message={toast.message} onClose={() => setToast(null)} />}
       <section className="page-heading"><div><h1>{report.title}</h1><p>{report.description}</p></div><div className="page-heading__actions">{reportPage === 'reports-coupons' && <button className="button button--secondary" type="button" onClick={() => { setCouponInvoiceId(null); setCouponsOpen(true) }}>تحصيل كوبونات المعرض</button>}{reportPage === 'reports-libraries' ? <a className="button button--primary" href="#libraries"><Icon name="download" size={18} />تصدير حسابات المكتبات</a> : <button className="button button--primary" type="button" disabled={exporting} onClick={handleExport}>{exporting ? <span className="spinner" /> : <Icon name="download" size={18} />}{exporting ? 'جاري التصدير…' : 'تصدير Excel'}</button>}<div className="page-heading__icon"><Icon name="reports" size={28} /></div></div></section>
 
-      <Notice tone="info" title="نطاق تصدير Excel">الملفات المصدرة من التقارير تشمل البيع المباشر والهدايا ومرتجعاتهما فقط. فواتير المكتبات ودفعاتها ومرتجعاتها تصدر من حسابات المكتبات. إجماليات الشاشة تشمل كل الحركات حسب نوع التقرير.</Notice>
+      {!topBooksMode && <Notice tone="info" title="نطاق تصدير Excel">الملفات المصدرة من التقارير تشمل البيع المباشر والهدايا ومرتجعاتهما فقط. فواتير المكتبات ودفعاتها ومرتجعاتها تصدر من حسابات المكتبات. إجماليات الشاشة تشمل كل الحركات حسب نوع التقرير.</Notice>}
 
       <nav className="report-switcher" aria-label="أنواع التقارير">
-        <div className="report-switcher__links">
-          {navigation.map(([route, label]) => <a className={reportPage === route ? 'is-active' : ''} href={`#${route}`} key={route}>{label}</a>)}
+        <div className="report-switcher__select">
+          <span>نوع التقرير</span>
+          <AppDropdown ariaLabel="نوع التقرير" value={reportPage || 'reports-dashboard'} options={navigation} onChange={selectReport} />
         </div>
-        <div className="report-switcher__select"><span>نوع التقرير</span><AppDropdown ariaLabel="نوع التقرير" value={reportPage || 'reports-dashboard'} options={navigation.map(([route, label]) => ({ value: route, label }))} onChange={(route) => { window.location.hash = route }} /></div>
       </nav>
 
       {reportPage === 'reports-daily' && <section className="panel report-filters"><label className="form-field"><span>تاريخ التقرير</span><input name="report-date" autoComplete="off" type="date" dir="ltr" value={date} onChange={(event) => { setDate(event.target.value); setPage(0) }} /></label></section>}
@@ -258,15 +280,58 @@ export function ReportsPage({ reportPage, activeBookFair, localCurrency, dataVer
       )}
 
       <section className="panel catalog-panel">
-        <div className="catalog-toolbar"><div><h2>{report.title}</h2><p>{activeBookFair.name}</p></div><div className="catalog-count"><Icon name="invoice" size={17} /><span>الإجمالي</span><strong>{invoices.length}</strong></div></div>
+        <div className="catalog-toolbar"><div><h2>{topBooksMode ? activeBookFair.name : report.title}</h2>{!topBooksMode && <p>{activeBookFair.name}</p>}</div><div className="catalog-count"><Icon name="invoice" size={17} /><span>{topBooksMode ? 'الكتب' : 'الإجمالي'}</span><strong>{rowCount}</strong></div></div>
         {state.status === 'loading' && <div className="catalog-state"><span className="spinner spinner--large" /><strong>جاري تحميل التقرير...</strong></div>}
         {state.status === 'error' && <div className="catalog-state"><span className="catalog-state__icon"><Icon name="reports" size={28} /></span><strong>تعذر تحميل التقرير</strong><p>حاول تحميل البيانات مرة تانية.</p><button className="button button--secondary" type="button" onClick={() => setRefreshKey((current) => current + 1)}>حاول تاني</button></div>}
-        {state.status === 'ready' && invoices.length === 0 && <div className="catalog-state"><span className="catalog-state__icon"><Icon name="reports" size={28} /></span><strong>{report.empty}</strong></div>}
-        {state.status === 'ready' && invoices.length > 0 && <InvoicesTable onCollectCoupon={reportPage === 'reports-coupons' ? id => { setCouponInvoiceId(id); setCouponsOpen(true) } : undefined} invoices={visibleInvoices} pageData={pageData} loading={false} detailLoading={detail.status === 'loading'} editingInvoiceId={editingInvoiceId} onEditInvoice={setEditingInvoiceId} localCurrency={localCurrency} showBooks showBookAmounts dailyReport={reportPage === 'reports-daily'} reportDate={date} dateField={reportPage === 'reports-refunds' ? 'refundAt' : 'businessDate'} dateLabel={reportPage === 'reports-refunds' ? 'تاريخ المرتجع' : 'التاريخ'} onOpenInvoice={handleOpenInvoice} onPreviousPage={() => setPage((current) => current - 1)} onNextPage={() => setPage((current) => current + 1)} />}
+        {state.status === 'ready' && rowCount === 0 && <div className="catalog-state"><span className="catalog-state__icon"><Icon name="reports" size={28} /></span><strong>{report.empty}</strong></div>}
+        {state.status === 'ready' && topBooksMode && topBooks.length > 0 && (
+          <div className="table-wrap history-table-wrap">
+            <table className="history-table top-books-table" aria-label="ترتيب أكثر الكتب مبيعًا">
+              <thead><tr><th scope="col">الترتيب</th><th scope="col">الكتاب</th><th scope="col">الكود</th>
+                <th scope="col">النسخ المباعة</th><th scope="col">النسخ المرتجعة</th><th scope="col">صافي النسخ المباعة</th></tr></thead>
+              <tbody>{topBooks.map((book, index) => <tr key={book.bookId}>
+                <td data-label="الترتيب">{index + 1}</td>
+                <td data-label="الكتاب"><strong>{book.bookName}</strong></td>
+                <td data-label="الكود"><bdi>{book.bookCode}</bdi></td>
+                <td data-label="النسخ المباعة">{book.soldQuantity}</td>
+                <td data-label="النسخ المرتجعة" className={book.returnedQuantity > 0 ? 'money--refund' : undefined}>{book.returnedQuantity}</td>
+                <td data-label="صافي النسخ المباعة"><strong className="money--received">{book.netQuantity}</strong></td>
+              </tr>)}</tbody>
+            </table>
+          </div>
+        )}
+        {state.status === 'ready' && !topBooksMode && invoices.length > 0 && <InvoicesTable onCollectCoupon={reportPage === 'reports-coupons' ? id => { setCouponInvoiceId(id); setCouponsOpen(true) } : undefined} invoices={visibleInvoices} pageData={pageData} loading={false} detailLoading={detail.status === 'loading'} editingInvoiceId={editingInvoiceId} onEditInvoice={setEditingInvoiceId} localCurrency={localCurrency} showBooks showBookAmounts dailyReport={reportPage === 'reports-daily'} reportDate={date} reportMethod={reportPaymentMethods[reportPage]} dateField={reportPage === 'reports-refunds' ? 'refundAt' : 'businessDate'} dateLabel={reportPage === 'reports-refunds' ? 'تاريخ المرتجع' : 'التاريخ'} onOpenInvoice={handleOpenInvoice} onPreviousPage={() => setPage((current) => current - 1)} onNextPage={() => setPage((current) => current + 1)} />}
       </section>
 
       {editingInvoiceId != null && <EditInvoiceModal invoiceId={editingInvoiceId} bookFairId={activeBookFair.id} localCurrency={localCurrency} onClose={() => setEditingInvoiceId(null)} onSaved={() => { setEditingInvoiceId(null); closeInvoice(); setRefreshKey((current) => current + 1); onDataChanged(); setToast({ tone: 'success', message: 'تم تعديل الفاتورة وتحديث التقرير.' }) }} />}
-      {couponReceipts.length > 0 && <section className="panel"><div className="panel__heading"><h2>تحصيل الكوبونات من إدارة المعرض</h2><p>هذه المبالغ داخلة بالفعل في المحصل والنقدي أو الفيزا؛ لا تُضاف مرة ثانية.</p></div><div className="table-wrap"><table className="history-table"><thead><tr><th>الفاتورة</th><th>تاريخ التحصيل</th><th>طريقة التحصيل</th><th>المبلغ</th></tr></thead><tbody>{couponReceipts.map(r => <tr key={`${r.invoiceId}-${r.collection.requestId}`}><td data-label="الفاتورة"><button className="button button--table" onClick={() => handleOpenInvoice(r.invoiceId)}>{r.invoiceNumber}</button></td><td data-label="تاريخ التحصيل">{r.collection.paidAt}</td><td data-label="طريقة التحصيل">{r.collection.paymentMethod === 'CASH' ? 'نقدي' : 'فيزا'}</td><td data-label="المبلغ"><ReportMoney tone="received" value={r.collection.amount} currency={r.currency} localCurrency={localCurrency} /></td></tr>)}</tbody></table></div></section>}
+      {couponReceipts.length > 0 && (
+        <section className="panel coupon-receipts" aria-labelledby="coupon-receipts-heading">
+          <header className="coupon-receipts__heading">
+            <h2 id="coupon-receipts-heading">تحصيل الكوبونات من إدارة المعرض</h2>
+            <p>الدفعات دي محسوبة بالفعل ضمن إجمالي التحصيل.</p>
+          </header>
+          <div className="table-wrap">
+            <table className="history-table coupon-receipts__table" aria-labelledby="coupon-receipts-heading">
+              <thead><tr><th scope="col">رقم الفاتورة</th><th scope="col">تاريخ التحصيل</th>
+                <th scope="col">طريقة التحصيل</th><th scope="col">المبلغ المحصّل</th></tr></thead>
+              <tbody>{couponReceipts.map(receipt => {
+                const collection = receipt.collection
+                return <tr key={`${receipt.invoiceId}-${collection.requestId}`}>
+                  <td data-label="رقم الفاتورة">
+                    <button className="button button--table coupon-receipts__invoice" type="button" onClick={() => handleOpenInvoice(receipt.invoiceId)}>
+                      <bdi dir="ltr">{receipt.invoiceNumber}</bdi>
+                    </button>
+                  </td>
+                  <td data-label="تاريخ التحصيل"><bdi className="coupon-receipts__date" dir="ltr">{collection.paidAt}</bdi></td>
+                  <td data-label="طريقة التحصيل">{paymentLabels[collection.paymentMethod] || collection.paymentMethod}</td>
+                  <td data-label="المبلغ المحصّل"><ReportMoney tone={collection.paymentMethod === 'VISA' ? 'visa' : 'received'}
+                    value={collection.amount} currency={receipt.currency} localCurrency={localCurrency} /></td>
+                </tr>
+              })}</tbody>
+            </table>
+          </div>
+        </section>
+      )}
       {couponsOpen && <CouponCollectionModal invoiceId={couponInvoiceId} bookFairId={activeBookFair.id} localCurrency={localCurrency} onClose={() => setCouponsOpen(false)} onSaved={() => { setCouponsOpen(false); setRefreshKey(k => k + 1); onDataChanged?.() }} />}
       <InvoiceDetailsOverlay detail={detail} localCurrency={localCurrency} exhibitionName={activeBookFair.name} onClose={closeInvoice} />
     </div>
