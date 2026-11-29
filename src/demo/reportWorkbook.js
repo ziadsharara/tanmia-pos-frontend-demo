@@ -40,6 +40,21 @@ function invoiceRows(rows) {
     i.paymentType === 'WHOLESALE_CREDIT' ? 'راجع كشف حساب المكتبة' : getInvoiceRemainingAmount(i),
     i.items.map(item => `${item.bookName} × ${item.quantity}`).join('\n'), i.notes || '—'])
 }
+function addInvoiceLines(workbook, invoices) {
+  const rows = invoices.flatMap(invoice => invoice.items.map(item => [
+    invoice.invoiceNumber, invoice.businessDate ? new Date(invoice.businessDate + 'T00:00:00Z') : null,
+    types[invoice.paymentType], invoice.currency, item.bookName, String(item.bookCode ?? '—'),
+    item.quantity, item.unitPrice, item.totalAmountAfterDiscount,
+  ]))
+  const sheet = addTable(workbook, 'بنود الفواتير',
+    ['رقم الفاتورة', 'تاريخ الفاتورة', 'نوع البيع', 'العملة', 'اسم الكتاب', 'كود الكتاب', 'الكمية', 'سعر الوحدة', 'قيمة البند بعد خصم الكتاب'],
+    rows, [39, 19, 23, 17, 48, 22, 12, 16, 29])
+  for (let row = 3; row <= sheet.rowCount; row++) {
+    sheet.getCell(row, 2).numFmt = 'yyyy-mm-dd'
+    sheet.getCell(row, 7).numFmt = '0'
+  }
+}
+
 function reportReturns(invoice, date) {
   const history = invoice.returnHistory?.length ? invoice.returnHistory : invoice.paymentStatus === 'REFUND'
     ? [{ date: invoice.refundAt, value: invoice.totalAmountAfterDiscounts, cashAmount: invoice.paymentMethod === 'COUPON' ? 0 : getInvoicePaidAmount(invoice) }] : []
@@ -60,6 +75,12 @@ export async function exportWorkbook(state, url, paginate) {
     const library = state.libraries.find(l => l.id === Number(libraryMatch[1]) && l.bookFairId === fairId)
     if (!library) throw new DemoError('المكتبة غير موجودة', 404)
     const currency = params.get('currency'), type = params.get('exportType') || 'statement'
+    if (!['statement', 'invoices', 'payments'].includes(type)) throw new DemoError('نوع التصدير غير صحيح')
+    if (type === 'invoices') {
+      const rows = periodRows(state.invoices.filter(i => i.libraryId === library.id && i.bookFairId === fairId && i.currency === currency && !i.deleted), 'businessDate', params)
+      addTable(workbook, 'فواتير المكتبة', invoiceHeaders, invoiceRows(rows))
+      addInvoiceLines(workbook, rows)
+    }
     const filter = new URLSearchParams(params)
     if (params.get('date')) { filter.set('from', params.get('date')); filter.set('to', params.get('date')) }
     filter.set('page', '0'); filter.set('size', String(Number.MAX_SAFE_INTEGER))
@@ -68,13 +89,10 @@ export async function exportWorkbook(state, url, paginate) {
     if (type === 'statement') {
       addTable(workbook, 'كشف الحساب', ['التاريخ', 'الحركة', 'مرجع الفاتورة', 'مدين', 'دائن', 'الرصيد بعد الحركة', 'تفاصيل الحركة'], data.entries.content.map(({entry:e,balance,invoiceNumber}) => [e.entryDate, libraryEntryLabels[e.entryType] || e.entryType, invoiceNumber || (e.paymentId ? `دفعة #${e.paymentId}` : 'على الحساب'), e.debit, e.credit, balance, e.description || '—']))
       addTable(workbook, 'ملخص الفترة', ['رصيد أول الفترة', 'إجمالي المدين', 'إجمالي الدائن', 'رصيد آخر الفترة'], [[data.openingBalance, data.totalDebit, data.totalCredit, data.closingBalance]])
-    } else if (type === 'invoices') {
-      const rows = periodRows(state.invoices.filter(i => i.libraryId === library.id && i.bookFairId === fairId && i.currency === currency && !i.deleted), 'businessDate', params)
-      addTable(workbook, 'فواتير المكتبة', invoiceHeaders, invoiceRows(rows))
     } else if (type === 'payments') {
       const rows = periodRows(state.payments.filter(p => p.libraryId === library.id && p.bookFairId === fairId && p.currency === currency), 'paidAt', params)
       addTable(workbook, 'دفعات المكتبة', ['رقم الدفعة', 'تاريخ الدفع', 'طريقة الدفع', 'العملة', 'المبلغ', 'ملاحظات'], rows.map(p => [p.id, p.paidAt, methods[p.paymentMethod], p.currency, p.amount, p.notes || '—']))
-    } else throw new DemoError('نوع التصدير غير صحيح')
+    }
     const summary = accountSummary(state, library.id, fairId, currency)
     addTable(workbook, 'ملخص الحساب الكامل', ['قيمة الفواتير', 'المدفوع', 'قيمة الكتب المرتجعة', 'النقد المردود', 'الرصيد الحالي'], [[summary.totalInvoices, summary.totalPaid, summary.totalReturns, summary.totalRefunded, summary.balance]])
   } else if (params.get('reportType') === 'TOP_BOOKS') {
@@ -113,6 +131,7 @@ export async function exportWorkbook(state, url, paginate) {
         ...directMethods.map(method => !channel || channel === method ? refundedByMethod(invoice, returns, method) : 0)]
     })
     addTable(workbook, titles[type], headers, reportRows)
+    addInvoiceLines(workbook, invoices)
     const keys = Object.keys(labels)
     const totalsSheet = addTable(workbook, 'الإجماليات', ['العملة', ...keys.map(k => labels[k])], totals.map(t => [t.currency, ...keys.map(k => t[k])]))
     totalsSheet.eachRow((row,index) => { if (index > 2) keys.forEach((key,j) => { row.getCell(j+2).font.color = { argb: tone(key) } }) })

@@ -146,6 +146,24 @@ test('invalid returns roll back stock; partial return and edit only restore thei
   assert.equal(state().books.find(b=>b.id===item.bookId).quantity,before+2)
   assert.throws(()=>api(`/invoices/${invoice.id}/returns/partial?bookFairId=2`,{...request,requestId:'stale',expectedRevision:0},'PUT'))
 })
+test('invoice report exports list three book lines for a three-book invoice', async () => {
+  const books = state().books.filter(book => book.bookFairId === 2 && book.quantity > 10 && book.price > 0).slice(0, 3)
+  const invoice = create('CASH', { items: books.map((book, index) => ({ bookId: book.id, quantity: index + 1 })) })
+  const { default: ExcelJS } = await import('exceljs')
+  const workbook = new ExcelJS.Workbook()
+  await workbook.xlsx.load(await (await exportDemoReport('/reports/export?bookFairId=2&reportType=DIRECT_CASH')).arrayBuffer())
+  assert.deepEqual(workbook.worksheets.slice(0, 2).map(sheet => sheet.name), ['البيع النقدي', 'بنود الفواتير'])
+  const summary = workbook.worksheets[0]
+  const lines = workbook.worksheets[1]
+  assert.equal(summary.getRows(3, summary.rowCount - 2).filter(row => row.getCell(1).value === invoice.invoiceNumber).length, 1)
+  const rows = lines.getRows(3, lines.rowCount - 2).filter(row => row.getCell(1).value === invoice.invoiceNumber)
+  assert.equal(rows.length, 3)
+  assert.deepEqual(rows.map(row => row.getCell(6).value), books.map(book => String(book.code)))
+  assert.deepEqual(rows.map(row => row.getCell(7).value), [1, 2, 3])
+  assert.deepEqual(rows.map(row => row.getCell(9).value), books.map((book, index) => book.price * (index + 1)))
+  assert.ok(rows.every(row => row.getCell(2).value.toISOString().slice(0, 10) === invoice.businessDate))
+})
+
 test('all three library exports and coupon export are real workbooks with filter metadata', async () => {
   const {default:ExcelJS}=await import('exceljs')
   for (const type of ['statement','invoices','payments']) {
@@ -154,6 +172,18 @@ test('all three library exports and coupon export are real workbooks with filter
     assert.equal(wb.getWorksheet('نطاق التصدير').getCell('A3').value,'مكتبة طرابلس')
     assert.equal(wb.getWorksheet('نطاق التصدير').getCell('C3').value,'2000-01-01')
     assert.ok(wb.getWorksheet('ملخص الحساب الكامل'))
+    if (type === 'invoices') {
+      const [summary, lines] = wb.worksheets
+      assert.equal(summary.name, 'فواتير المكتبة')
+      assert.equal(lines.name, 'بنود الفواتير')
+      const invoiceNumbers = new Set(summary.getRows(3, summary.rowCount - 2).map(row => row.getCell(1).value))
+      const lineRows = lines.getRows(3, lines.rowCount - 2)
+      const invoices = state().invoices.filter(invoice => invoiceNumbers.has(invoice.invoiceNumber))
+      assert.equal(lineRows.length, invoices.reduce((count, invoice) => count + invoice.items.length, 0))
+      assert.deepEqual(new Set(lineRows.map(row => row.getCell(1).value)), invoiceNumbers)
+    } else {
+      assert.equal(wb.getWorksheet('بنود الفواتير'), undefined)
+    }
   }
   const wb=new ExcelJS.Workbook(); await wb.xlsx.load(await (await exportDemoReport('/reports/export?bookFairId=2&reportType=COUPONS')).arrayBuffer())
   assert.ok(wb.getWorksheet('تحصيل الكوبونات'))
