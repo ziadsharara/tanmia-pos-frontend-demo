@@ -1,7 +1,7 @@
 import { EditReturnModal } from '../components/invoices/EditReturnModal.jsx'
 import { TablePagination } from '../components/ui/TablePagination.jsx'
-import { PaymentAllocationFields } from '../components/invoices/PaymentAllocationFields.jsx'
-import { paymentParts, refundLimits, validPaymentParts } from '../utils/paymentAllocations.js'
+import { PaymentAllocationFields, RefundMethodField } from '../components/invoices/PaymentAllocationFields.jsx'
+import { directMethods, paymentParts, validPaymentParts } from '../utils/paymentAllocations.js'
 import { useEffect, useRef, useState } from 'react'
 import { fetchInvoiceForRefund, fetchRefundInvoices, refundInvoice } from '../api/invoices.js'
 import { ReturnDetailsModal } from '../components/invoices/ReturnDetailsModal.jsx'
@@ -33,6 +33,7 @@ export function ReturnsPage({ isActive, activeBookFair, localCurrency, dataVersi
   const [selectedInvoice, setSelectedInvoice] = useState(null)
   const [refundAmount, setRefundAmount] = useState('')
   const [refundAmounts, setRefundAmounts] = useState({})
+  const [refundMethod, setRefundMethod] = useState('')
   const [returnNotes, setReturnNotes] = useState('')
   const [detailsInvoice, setDetailsInvoice] = useState(null)
   const [editingReturn, setEditingReturn] = useState(null)
@@ -45,7 +46,7 @@ export function ReturnsPage({ isActive, activeBookFair, localCurrency, dataVersi
   const itemReturnsSupported = supportsItemReturns(selectedInvoice)
   const selectedValue = returnItems.some(item => item.selectedQuantity > 0 && item.returnValue == null) ? null : Math.round(returnItems.reduce((sum, item) => sum + (item.returnValue || 0), 0) * 100) / 100
   const selectedCount = returnItems.reduce((sum, item) => sum + item.selectedQuantity, 0)
-  useEffect(() => { setRefundAmount(''); setRefundAmounts({}) }, [invoiceNumber])
+  useEffect(() => { setRefundAmount(''); setRefundAmounts({}); setRefundMethod('') }, [invoiceNumber])
   const [page, setPage] = useState(0)
   const [returnType, setReturnType] = useState('ALL')
   const [refreshKey, setRefreshKey] = useState(0)
@@ -132,8 +133,11 @@ export function ReturnsPage({ isActive, activeBookFair, localCurrency, dataVersi
   }
 
   const splitRefund = Boolean(selectedInvoice?.payments?.length)
-  const limits = splitRefund ? refundLimits(selectedInvoice) : null
-  const validSplitRefund = !splitRefund || validPaymentParts(refundAmounts, selectedValue, selectedValue > 0 ? 1 : 0, limits)
+  const singleMethodRefund = !splitRefund && selectedInvoice?.paymentType === 'DIRECT' && selectedInvoice.paymentMethod !== 'COUPON'
+  const selectedRefundMethod = refundMethod || selectedInvoice?.paymentMethod
+  const validSplitRefund = splitRefund
+    ? validPaymentParts(refundAmounts, selectedValue, selectedValue > 0 ? 1 : 0)
+    : !singleMethodRefund || !selectedValue || directMethods.includes(selectedRefundMethod)
 
   const handleRefund = async () => {
     if (!itemReturnsSupported || !selectedInvoice || selectedInvoice.paymentStatus === 'REFUND' || !activeBookFair?.id || isRefunding) return
@@ -154,6 +158,7 @@ export function ReturnsPage({ isActive, activeBookFair, localCurrency, dataVersi
       items: returnItems.filter(i => i.selectedQuantity > 0).map(i => ({ itemId: i.id, quantity: i.selectedQuantity })),
       ...(libraryReturn ? { refundAmount: Number(refundAmount) } : {}),
       ...(splitRefund ? { refunds: paymentParts(refundAmounts) } : {}),
+      ...(singleMethodRefund ? { refunds: paymentParts({ [selectedRefundMethod]: selectedValue }) } : {}),
     }
     const fingerprint = JSON.stringify(payload)
     if (requestIdentity.current?.fingerprint !== fingerprint) requestIdentity.current = { fingerprint, id: crypto.randomUUID() }
@@ -231,8 +236,10 @@ export function ReturnsPage({ isActive, activeBookFair, localCurrency, dataVersi
         {selectedInvoice.paymentMethod === 'COUPON' && <p>إرجاع الكوبون يقلل مستحقاتنا لدى المعرض؛ لا نرد نقداً إلا في حدود قيمة سبق تحصيلها من المعرض.</p>}
         {selectedInvoice.paymentType === 'GIFT' && <p>مرتجع الهدية يعيد الكمية للمخزون فقط؛ لا توجد فلوس مردودة.</p>}
         <label className="form-field return-notes-field"><span>ملاحظات المرتجع <small>(اختياري)</small></span><textarea aria-label="ملاحظات المرتجع" name="return-notes" rows="3" maxLength={1000} value={returnNotes} disabled={isRefunding || selectedIsRefunded} onChange={event => setReturnNotes(event.target.value)} placeholder="اكتب سبب المرتجع أو أي تفاصيل إضافية…" /><small>{returnNotes.length} / 1000 حرف · الملاحظة خاصة بهذه العملية، وليست ملاحظات الفاتورة.</small></label>
+        {singleMethodRefund && selectedValue > 0 && !selectedIsRefunded && <RefundMethodField value={selectedRefundMethod}
+          onChange={setRefundMethod} disabled={isRefunding} />}
         </div>{splitRefund && !selectedIsRefunded && <PaymentAllocationFields amounts={refundAmounts} onChange={setRefundAmounts}
-          limits={limits} total={selectedValue} currency={selectedInvoice.currency} localCurrency={localCurrency} disabled={isRefunding} />}
+          refund total={selectedValue} currency={selectedInvoice.currency} localCurrency={localCurrency} disabled={isRefunding} />}
           <div className="refund-preview__action">{selectedInvoice.paymentType === 'WHOLESALE_CREDIT' && !selectedIsRefunded && <label className="form-field"><span>المبلغ المردود فعلياً للمكتبة</span><input type="number" inputMode="decimal" min="0" step="0.01" max={selectedValue} value={refundAmount} onChange={(event) => setRefundAmount(event.target.value)} disabled={isRefunding} placeholder="0.00" dir="ltr" /><small>اكتب الفلوس التي سلّمتها للمكتبة. صفر لو المرتجع لتقليل المديونية فقط.</small></label>}{selectedInvoice.paymentType === 'WHOLESALE_CREDIT' && /^(?:\d+|\d*\.\d{1,2})$/.test(refundAmount) && selectedValue != null && Number(refundAmount) <= selectedValue && <div className="refund-account-effect" role="status"><span>سيُخصم من حساب المكتبة</span><strong className="money--received">{formatMoney(selectedValue - Number(refundAmount), selectedInvoice.currency, localCurrency)}</strong><small>يقلل المديونية، أو يصبح رصيداً لصالح المكتبة عندنا.</small></div>}<button className="button button--danger" type="button" disabled={isRefunding || selectedIsRefunded || !selectedCount || !itemReturnsSupported || selectedValue == null || !validSplitRefund} onClick={handleRefund}>{isRefunding ? <span className="spinner" /> : <Icon name="refund" size={18} />}{isRefunding ? 'جاري تسجيل المرتجع...' : selectedIsRefunded ? 'مرتجعة بالفعل' : 'تأكيد إرجاع الكميات المختارة'}</button><span>{selectedIsRefunded ? 'الفاتورة دي مسجلة كمرتجع ومينفعش ترجع مرة تانية.' : 'راجع تفاصيل الفاتورة والكتب قبل تسجيل المرتجع.'}</span></div><details className="panel refund-original"><summary>عرض الفاتورة الأصلية وسجل المرتجعات</summary><InvoiceReceipt invoice={selectedInvoice} localCurrency={localCurrency} exhibitionName={activeBookFair.name} onClose={() => { setSelectedInvoice(null); setInvoiceNumber('') }} /></details></section>}
 
       <section className="panel catalog-panel">

@@ -1,6 +1,6 @@
 import { DemoError } from './errors.js'
-import { validateSalePayments, topBooks, matchesInvoiceSearch } from './sales.js'
-import { matchesPaymentMethod } from '../utils/reportTotals.js'
+import { validateSalePayments, topBooks, matchesInvoiceSearch, invoiceInPeriod, readReportPeriod } from './sales.js'
+import { matchesReportMethod } from '../utils/reportTotals.js'
 import { upgradeState, invoiceSummary, postEntry, accountSummary, statement, periodRows, addPayment, couponReceipts, collectCoupons, returnItems } from './accounts.js'
 import { businessToday } from '../utils/libraryAccounts.js'
 import { createSeedData } from './seed.js'
@@ -384,11 +384,15 @@ export function demoRequest(path, { method = 'GET', body, signal } = {}) {
   if (/^\/invoices\/\d+$/.test(route) && method === 'DELETE') return change(next => { removeInvoice(next, findInvoice(next, route.split('/')[2], fairId)); return ok(null) })
   if (/^\/invoices\/\d+$/.test(route) && method === 'GET') return ok(summary(findInvoice(state, route.split('/')[2], fairId)))
   if (route === '/reports/top-books') return ok(topBooks(state, Number(fairId)))
-  if (route === '/reports/invoices') return ok(state.invoices.filter(i => i.bookFairId === Number(fairId) && !i.deleted
-    && (!params.get('date') || i.businessDate === params.get('date') || i.returnHistory?.some(r => r.date === params.get('date')))
-    && (!params.get('paymentType') || i.paymentType === params.get('paymentType'))
-    && (!params.get('paymentMethod') || matchesPaymentMethod(i, params.get('paymentMethod')))
-    && (!params.get('currency') || i.currency === params.get('currency'))).sort((a,b) => b.id-a.id).map(summary))
+  if (route === '/reports/invoices') {
+    const period = readReportPeriod(params)
+    const date = params.get('date')
+    return ok(state.invoices.filter(i => i.bookFairId === Number(fairId) && !i.deleted && invoiceInPeriod(i, period)
+      && (!date || i.businessDate === date || i.refundAt === date || i.returnHistory?.some(r => r.date === date))
+      && (!params.get('paymentType') || i.paymentType === params.get('paymentType'))
+      && (!params.get('paymentMethod') || matchesReportMethod(i, params.get('paymentMethod'), date))
+      && (!params.get('currency') || i.currency === params.get('currency'))).sort((a,b) => b.id-a.id).map(summary))
+  }
   if (route === '/reports/library-payments') return ok(dailyPayments(state, fairId, params.get('date')))
   fail('العملية غير متاحة في نسخة العرض', 404)
 }

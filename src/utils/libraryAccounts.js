@@ -1,3 +1,5 @@
+import { directMethods } from './paymentAllocations.js'
+
 export const libraryEntryLabels = {
   OPENING_BALANCE: 'رصيد افتتاحي',
   LEGACY_PAYMENT: 'دفعة سابقة مسجلة بالفاتورة',
@@ -19,7 +21,7 @@ export function validateLibraryPayment({ amount, paymentMethod, paidAt, notes },
   const number = Number(amount)
   if (!/^(?:\d+|\d*\.\d{1,2})$/.test(String(amount)) || !Number.isFinite(number)
     || number <= 0 || !Number.isSafeInteger(Math.round(number * 100))) return 'اكتب مبلغاً أكبر من صفر، بحد أقصى منزلتين عشريتين.'
-  if (!['CASH', 'VISA'].includes(paymentMethod)) return 'اختار طريقة الدفع.'
+  if (!directMethods.includes(paymentMethod)) return 'اختار طريقة الدفع.'
   if (!paidAt || paidAt > businessToday()) return 'اختار تاريخ دفع صحيح لا يتجاوز اليوم.'
   if (openingDate && paidAt < openingDate) return 'تاريخ الدفع لا يمكن أن يسبق تاريخ فتح الحساب.'
   if ((notes || '').length > 500) return 'الملاحظات لا تتجاوز 500 حرف.'

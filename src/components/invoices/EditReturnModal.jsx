@@ -5,8 +5,8 @@ import { useDialogA11y } from '../ui/useDialogA11y.js'
 import { getReturnSelection } from '../../utils/returnSelection.js'
 import { formatMoney } from '../../utils/currency.js'
 import { businessToday } from '../../utils/libraryAccounts.js'
-import { PaymentAllocationFields } from './PaymentAllocationFields.jsx'
-import { allocationValues, paymentParts, refundLimits, validPaymentParts } from '../../utils/paymentAllocations.js'
+import { PaymentAllocationFields, RefundMethodField } from './PaymentAllocationFields.jsx'
+import { allocationValues, directMethods, paymentParts, validPaymentParts } from '../../utils/paymentAllocations.js'
 
 export function EditReturnModal({ invoiceId, returnId: initialReturnId, bookFairId, localCurrency, onClose, onSaved }) {
   const [invoice, setInvoice] = useState(null)
@@ -16,12 +16,14 @@ export function EditReturnModal({ invoiceId, returnId: initialReturnId, bookFair
   const [notes, setNotes] = useState('')
   const [cash, setCash] = useState('0')
   const [refundAmounts, setRefundAmounts] = useState({})
+  const [refundMethod, setRefundMethod] = useState('')
   const [state, setState] = useState({ status: 'loading', error: '' })
   const [requestId, setRequestId] = useState(() => crypto.randomUUID())
   const ref = useDialogA11y(true, onClose, state.status !== 'saving')
   function selectOperation(operation) {
     setReturnId(operation.id); setDate(operation.date); setQuantities(Object.fromEntries(operation.items.map(i => [i.itemId, i.quantity])))
     setRefundAmounts(allocationValues(operation.refunds))
+    setRefundMethod(operation.refunds?.[0]?.method || '')
     setNotes(operation.notes || ''); setCash(String(operation.cashAmount)); setRequestId(crypto.randomUUID())
     setState({ status: 'ready', error: '' })
   }
@@ -51,11 +53,14 @@ export function EditReturnModal({ invoiceId, returnId: initialReturnId, bookFair
   const library = invoice?.paymentType === 'WHOLESALE_CREDIT'
   const coupon = invoice?.paymentMethod === 'COUPON'
   const split = Boolean(invoice?.payments?.length)
-  const limits = split ? refundLimits(invoice, returnId) : null
+  const multipleRefundMethods = split || operation?.refunds?.length > 1
+  const singleMethodRefund = !multipleRefundMethods && invoice?.paymentType === 'DIRECT' && !coupon
+  const selectedRefundMethod = refundMethod || invoice?.paymentMethod
   const canEditCash = !split && invoice?.paymentType !== 'GIFT'
   const cashValue = split ? value : canEditCash ? Number(cash) : 0
   const valid = rows.some(r => r.selectedQuantity > 0) && rows.every(r => Number.isInteger(r.selectedQuantity) && r.selectedQuantity >= 0 && r.selectedQuantity <= r.available)
-    && (!split || validPaymentParts(refundAmounts, value, value > 0 ? 1 : 0, limits))
+    && (!multipleRefundMethods || validPaymentParts(refundAmounts, cashValue, cashValue > 0 ? 1 : 0))
+    && (!singleMethodRefund || cashValue === 0 || directMethods.includes(selectedRefundMethod))
     && Number.isFinite(cashValue) && cashValue >= 0 && cashValue <= value && (!canEditCash || /^(?:\d+|\d*\.\d{1,2})$/.test(cash)) && date && date >= invoice.businessDate && date <= businessToday()
   async function save(event) {
     event.preventDefault()
@@ -63,7 +68,10 @@ export function EditReturnModal({ invoiceId, returnId: initialReturnId, bookFair
     setState({ status: 'saving', error: '' })
     try {
       await editInvoiceReturn(invoiceId, returnId, bookFairId, { requestId, expectedRevision: operation.revision || 0, date, notes: notes.trim() || null,
-        ...(split ? { refunds: paymentParts(refundAmounts) } : { refundAmount: cashValue }), items: rows.filter(r => r.selectedQuantity > 0).map(r => ({ itemId: r.id, quantity: r.selectedQuantity })) })
+        ...(!split ? { refundAmount: cashValue } : {}),
+        ...(multipleRefundMethods ? { refunds: paymentParts(refundAmounts) } : {}),
+        ...(singleMethodRefund ? { refunds: paymentParts({ [selectedRefundMethod]: cashValue }) } : {}),
+        items: rows.filter(r => r.selectedQuantity > 0).map(r => ({ itemId: r.id, quantity: r.selectedQuantity })) })
       onSaved()
     } catch (error) { setState({ status: 'ready', error: error.message }) }
   }
@@ -79,9 +87,11 @@ export function EditReturnModal({ invoiceId, returnId: initialReturnId, bookFair
           {rows.map(row => <label className="return-edit-item" key={row.id}><span>{row.bookName}<small>أقصى كمية لهذه العملية: {row.available}</small></span><input aria-label={`كمية مرتجع ${row.bookName}`} type="number" min="0" max={row.available} step="1" value={quantities[row.id] ?? 0} disabled={state.status === 'saving'} onChange={e => setQuantities(q => ({ ...q, [row.id]: e.target.value }))} /></label>)}
           <label className="form-field"><span>ملاحظات المرتجع (اختياري)</span><textarea aria-label="ملاحظات المرتجع" maxLength={1000} rows="3" value={notes} disabled={state.status === 'saving'} onChange={e => setNotes(e.target.value)} /></label>
           <div className="return-edit-total"><span>قيمة الكتب بعد الخصومات</span><strong>{formatMoney(value, invoice.currency, localCurrency)}</strong></div>
-          {split && <PaymentAllocationFields amounts={refundAmounts} onChange={setRefundAmounts}
-            limits={limits} total={value} currency={invoice.currency} localCurrency={localCurrency} disabled={state.status === 'saving'} />}
+          {multipleRefundMethods && <PaymentAllocationFields amounts={refundAmounts} onChange={setRefundAmounts}
+            refund total={cashValue} currency={invoice.currency} localCurrency={localCurrency} disabled={state.status === 'saving'} />}
           {canEditCash && <label className="form-field"><span>المبلغ المردود فعلياً{library ? ' للمكتبة' : coupon ? ' من تحصيل الكوبون' : ''}</span><input type="number" min="0" max={value} step="0.01" value={cash} disabled={state.status === 'saving'} onChange={e => setCash(e.target.value)} /></label>}
+          {singleMethodRefund && cashValue > 0 && <RefundMethodField value={selectedRefundMethod}
+            onChange={setRefundMethod} disabled={state.status === 'saving'} />}
           <div className="return-edit-total"><span>المبلغ المردود فعلياً</span><strong className="money--refund">{formatMoney(cashValue, invoice.currency, localCurrency)}</strong></div>
           {library && <div className="return-edit-total"><span>المخصوم من حساب المكتبة</span><strong className="money--received">{formatMoney(value - cashValue, invoice.currency, localCurrency)}</strong></div>}
         </>}

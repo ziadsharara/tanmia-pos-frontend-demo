@@ -82,11 +82,12 @@ export function createSeedData() {
       }
       if (number === 5) {
         const delayedPayment = Math.round(invoice.totalAmountAfterDiscounts * 0.4 * 100) / 100
+        const paymentMethod = fair.country === 'LIBYA' ? 'INSTAPAY' : 'CASH'
         invoice.libraryPayments.push({ id: invoice.id * 10 + 1, amount: delayedPayment,
-          paymentMethod: 'CASH', paidAt: daysAgo(2) })
+          paymentMethod, paidAt: daysAgo(2) })
         invoice.libraryPartialPaymentAmount = delayedPayment
         invoice.libraryRemainingPaymentAmount = Math.round((invoice.totalAmountAfterDiscounts - delayedPayment) * 100) / 100
-        invoice.paymentMethod = 'CASH'
+        invoice.paymentMethod = paymentMethod
         invoice.paymentStatus = 'PARTIALLY_PAID'
       }
       if (invoice.paymentMethod === 'COUPON') invoice.paymentStatus = invoice.couponCollections.length ? 'PARTIALLY_PAID' : 'UNPAID'
@@ -103,6 +104,9 @@ export function createSeedData() {
           invoice.returnHistory[0].refunds = [
             { method: 'CASH', amount: cashPart / 100 }, { method: 'INSTAPAY', amount: remainder / 100 },
           ].filter(part => part.amount > 0)
+        } else if (fair.country === 'LIBYA' && number === 1 && cash > 0) {
+          invoice.returnHistory[0].refunds = [{ method: 'CASH', amount: cash }]
+          invoice.returnHistory[0].notes = 'دُفعت الفاتورة بالفيزا ورُد المبلغ نقداً'
         }
         invoice.refundAt = invoice.businessDate
       }

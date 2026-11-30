@@ -1,4 +1,5 @@
-import { cents, directMethods, refundLimits } from '../utils/paymentAllocations.js'
+import { cents, directMethods } from '../utils/paymentAllocations.js'
+import { isReportDateInPeriod } from '../utils/reportTotals.js'
 import { DemoError } from './errors.js'
 
 export function normalizeAllocations(parts) {
@@ -30,10 +31,22 @@ export function validateSalePayments(invoice, total) {
   return parts
 }
 
-export function validateRefundAllocations(invoice, parts, value, operationId) {
-  const limits = refundLimits(invoice, operationId)
-  if (sumCents(parts) !== cents(value) || parts.some(part => !Object.hasOwn(limits, part.method)
-    || cents(part.amount) > cents(limits[part.method]))) throw new DemoError('راجع إجمالي المرتجع والمتاح للرد بكل طريقة')
+export function validateRefundAllocations(parts, amount) {
+  if (sumCents(parts) !== cents(amount)) throw new DemoError('حدد طرق الرد بحيث يساوي مجموعها المبلغ المردود فعلياً')
+}
+
+export function readReportPeriod(params) {
+  const from = params.get('from'), to = params.get('to')
+  if (!from && !to) return null
+  if (!from || !to || from > to || params.get('date') || ![from, to].every(date => /^\d{4}-\d{2}-\d{2}$/.test(date))) {
+    throw new DemoError('حدد فترة صحيحة للتقرير')
+  }
+  return { from, to }
+}
+
+export function invoiceInPeriod(invoice, period) {
+  return !period || [invoice.businessDate, invoice.refundAt, ...(invoice.returnHistory || []).map(operation => operation.date)]
+    .some(date => isReportDateInPeriod(date, period))
 }
 
 export function matchesInvoiceSearch(invoice, search) {

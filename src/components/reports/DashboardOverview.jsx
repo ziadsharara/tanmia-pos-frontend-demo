@@ -1,3 +1,5 @@
+import { invoiceActivity } from '../../utils/invoiceActivity.js'
+
 const paymentTypes = [
   { key: 'direct', label: 'بيع مباشر', color: 'var(--success)' },
   { key: 'libraries', label: 'مكتبات', color: 'var(--warning)' },
@@ -22,35 +24,17 @@ function getPaymentTypeKey(invoice) {
   return 'direct'
 }
 
-function getInvoiceDate(invoice) {
-  return invoice.paymentStatus === 'REFUND'
-    ? invoice.refundAt || invoice.businessDate
-    : invoice.businessDate
-}
-
 function buildDashboardData(invoices) {
   const typeCounts = { direct: 0, libraries: 0, gifts: 0, refunds: 0 }
   const statusCounts = Object.fromEntries(paymentStatuses.map((status) => [status.key, 0]))
-  const dailyCounts = new Map()
 
   invoices.forEach((invoice) => {
     typeCounts[getPaymentTypeKey(invoice)] += 1
     const status = invoice.refundAt && invoice.paymentStatus !== 'REFUND' ? 'PARTIAL_REFUND' : invoice.paymentType === 'WHOLESALE_CREDIT' && invoice.paymentStatus !== 'REFUND' ? 'ON_ACCOUNT' : invoice.paymentStatus
     statusCounts[status] = (statusCounts[status] || 0) + 1
-    const date = getInvoiceDate(invoice)
-    if (date) dailyCounts.set(date, (dailyCounts.get(date) || 0) + 1)
   })
 
-  const availableDates = Array.from(dailyCounts.keys()).sort()
-  const latestDate = availableDates.at(-1)
-  const days = latestDate ? Array.from({ length: 10 }, (_, index) => {
-    const date = new Date(`${latestDate}T00:00:00Z`)
-    date.setUTCDate(date.getUTCDate() - (9 - index))
-    const dateKey = date.toISOString().slice(0, 10)
-    return { date: dateKey, count: dailyCounts.get(dateKey) || 0 }
-  }) : []
-
-  return { typeCounts, statusCounts, days }
+  return { typeCounts, statusCounts }
 }
 
 function ActivityChart({ days }) {
@@ -61,7 +45,10 @@ function ActivityChart({ days }) {
   const paddingX = 26
   const paddingTop = 18
   const chartBottom = 146
-  const maximum = Math.max(...days.map((day) => day.count), 1)
+  const maximum = days.reduce((max, day) => Math.max(max, day.count), 1)
+  const lastIndex = days.length - 1
+  const intervals = Math.min(7, lastIndex)
+  const ticks = new Set(intervals === 0 ? [0] : Array.from({ length: intervals + 1 }, (_, index) => Math.round(index * lastIndex / intervals)))
   const step = days.length === 1 ? 0 : (width - paddingX * 2) / (days.length - 1)
   const points = days.map((day, index) => {
     const x = days.length === 1 ? width / 2 : paddingX + (index * step)
@@ -76,11 +63,11 @@ function ActivityChart({ days }) {
       <line x1={paddingX} y1={chartBottom} x2={width - paddingX} y2={chartBottom} className="dashboard-activity-chart__axis" />
       <polygon points={areaPoints} className="dashboard-activity-chart__area" />
       <polyline points={linePoints} className="dashboard-activity-chart__line" />
-      {points.map((point) => (
+      {points.map((point, index) => (
         <g key={point.date}>
-          <circle cx={point.x} cy={point.y} r="4" className="dashboard-activity-chart__point" />
-          {point.count > 0 && <text x={point.x} y={point.y - 10} textAnchor="middle" className="dashboard-activity-chart__count">{point.count}</text>}
-          <text x={point.x} y="170" textAnchor="middle" className="dashboard-activity-chart__date">{point.date.slice(5)}</text>
+          {(ticks.has(index) || point.count > 0) && <circle cx={point.x} cy={point.y} r={ticks.has(index) ? 4 : 2} className="dashboard-activity-chart__point"><title>{`${point.date}: ${point.count}`}</title></circle>}
+          {ticks.has(index) && point.count > 0 && <text x={point.x} y={point.y - 10} textAnchor="middle" className="dashboard-activity-chart__count">{point.count}</text>}
+          {ticks.has(index) && <text x={point.x} y="170" textAnchor="middle" className="dashboard-activity-chart__date">{point.date.slice(5)}</text>}
         </g>
       ))}
     </svg>
@@ -113,8 +100,9 @@ function PaymentDonut({ typeCounts, total }) {
   )
 }
 
-export function DashboardOverview({ invoices }) {
-  const { typeCounts, statusCounts, days } = buildDashboardData(invoices)
+export function DashboardOverview({ invoices, period }) {
+  const { typeCounts, statusCounts } = buildDashboardData(invoices)
+  const days = invoiceActivity(invoices, period)
   const total = invoices.length
   const maximumStatus = Math.max(...paymentStatuses.map((status) => statusCounts[status.key] || 0), 1)
 
@@ -128,7 +116,7 @@ export function DashboardOverview({ invoices }) {
       </div>
 
       <div className="dashboard-visuals">
-        <article className="panel dashboard-widget dashboard-widget--activity"><header><div><span>حركة المعرض</span><h2>الفواتير حسب اليوم</h2></div><small>آخر 10 أيام</small></header><ActivityChart days={days} /></article>
+        <article className="panel dashboard-widget dashboard-widget--activity"><header><div><span>حركة المعرض</span><h2>الفواتير الصادرة حسب اليوم</h2></div>{days.length > 0 && <small dir="ltr">{days[0].date}{days.length > 1 && ` — ${days.at(-1).date}`}</small>}</header><ActivityChart days={days} /></article>
         <article className="panel dashboard-widget"><header><div><span>أنواع العمليات</span><h2>توزيع الفواتير</h2></div></header><PaymentDonut typeCounts={typeCounts} total={total} /></article>
         <article className="panel dashboard-widget"><header><div><span>حالة الدفع</span><h2>تفاصيل التحصيل</h2></div></header><div className="dashboard-statuses">{paymentStatuses.map((status) => { const count = statusCounts[status.key] || 0; return <div className="dashboard-status" key={status.key}><div><span>{status.label}</span><strong>{count}</strong></div><div className="dashboard-status__track"><span className={`dashboard-status__bar dashboard-status__bar--${status.tone}`} style={{ width: `${(count / maximumStatus) * 100}%` }} /></div></div> })}</div></article>
       </div>

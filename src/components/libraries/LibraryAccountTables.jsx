@@ -1,6 +1,7 @@
 import { TablePagination } from '../ui/TablePagination.jsx'
 import { Icon } from '../ui/Icon.jsx'
 import { libraryEntryLabels, libraryBalanceLabel } from '../../utils/libraryAccounts.js'
+import { paymentLabels } from '../../utils/paymentAllocations.js'
 
 export function accountNumber(value) {
   return new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(value || 0))
@@ -29,7 +30,7 @@ export function LibraryInvoicesTable({ rows, onOpen, onDelete, busy }) {
 }
 
 export function LibraryPaymentsTable({ rows, onOpen, busy }) {
-  return <table className="account-table"><caption className="account-sr-only">دفعات المكتبة من الأحدث إلى الأقدم</caption><thead><tr><th>الدفعة</th><th>تاريخ الدفع</th><th>طريقة الدفع</th><th className="account-table__number">المبلغ المدفوع</th><th>ملاحظات</th><th>مرجع سابق</th></tr></thead><tbody>{rows.map((payment) => <tr key={payment.id}><td><strong className="account-reference">دفعة <bdi>#{payment.id}</bdi></strong></td><td className="account-table__date"><bdi>{payment.paidAt}</bdi></td><td>{payment.paymentMethod === 'CASH' ? 'نقدي' : 'فيزا'}</td><td className="account-table__number"><Money value={payment.amount} tone={payment.paymentMethod === 'VISA' ? 'visa' : 'received'} /></td><td className="account-table-note">{payment.notes || 'بدون ملاحظات'}</td><td>{payment.invoiceId ? <InvoiceLink invoiceId={payment.invoiceId} invoiceNumber={payment.invoiceNumber} onOpen={onOpen} disabled={busy} /> : <span className="account-reference">على الحساب</span>}</td></tr>)}</tbody></table>
+  return <table className="account-table"><caption className="account-sr-only">دفعات المكتبة من الأحدث إلى الأقدم</caption><thead><tr><th>الدفعة</th><th>تاريخ الدفع</th><th>طريقة الدفع</th><th className="account-table__number">المبلغ المدفوع</th><th>ملاحظات</th><th>مرجع سابق</th></tr></thead><tbody>{rows.map((payment) => <tr key={payment.id}><td><strong className="account-reference">دفعة <bdi>#{payment.id}</bdi></strong></td><td className="account-table__date"><bdi>{payment.paidAt}</bdi></td><td>{(paymentLabels[payment.paymentMethod] || '—')}</td><td className="account-table__number"><Money value={payment.amount} tone={payment.paymentMethod === 'VISA' ? 'visa' : 'received'} /></td><td className="account-table-note">{payment.notes || 'بدون ملاحظات'}</td><td>{payment.invoiceId ? <InvoiceLink invoiceId={payment.invoiceId} invoiceNumber={payment.invoiceNumber} onOpen={onOpen} disabled={busy} /> : <span className="account-reference">على الحساب</span>}</td></tr>)}</tbody></table>
 }
 
 export function AccountPagination({ data, onChange, loading }) {

@@ -44,21 +44,52 @@ test('payments on days without sales still appear in collection totals', () => {
   assert.equal(totals.netCollected, 900)
 })
 
+test('library transfer payments count once in collections and under their recorded methods', () => {
+  const [totals] = calculateReportTotals([], [
+    { ...payment, amount: 100, paymentMethod: 'INSTAPAY' },
+    { ...payment, amount: 50, paymentMethod: 'VODAFONE_CASH' },
+  ])
+  assert.deepEqual(
+    [totals.libraryPayments, totals.collected, totals.netCollected, totals.cashCollected, totals.visaCollected, totals.instapayCollected, totals.vodafoneCollected],
+    [150, 150, 150, 0, 0, 100, 50],
+  )
+})
+
 test('currency totals stay separate', () => {
   const totals = calculateReportTotals([wholesale, { ...wholesale, currency: 'USD', totalAmountAfterDiscounts: 100 }], [payment])
   assert.equal(totals.find((total) => total.currency === 'EGP').remaining, 100)
   assert.equal(totals.find((total) => total.currency === 'USD').remaining, 100)
 })
 
+test('an overview date range separates sales, transfers and refunds by their own dates', () => {
+  const period = { from: '2026-11-10', to: '2026-11-15' }
+  const sale = { paymentType: 'DIRECT', paymentMethod: 'VISA', currency: 'EGP', paymentStatus: 'PAID',
+    totalAmountAfterDiscounts: 200, amountDue: 200 }
+  const [totals] = calculateReportTotals([
+    { ...sale, businessDate: '2026-11-10' },
+    { ...sale, businessDate: '2026-11-01', returnHistory: [
+      { date: '2026-11-15', value: 70, cashAmount: 70 },
+      { date: '2026-11-16', value: 10, cashAmount: 10 },
+    ] },
+  ], [
+    { ...payment, paidAt: period.to, amount: 30, paymentMethod: 'INSTAPAY' },
+    { ...payment, paidAt: '2026-11-16', amount: 99 },
+  ], null, { period })
+  assert.deepEqual([totals.sales, totals.collected, totals.refunds, totals.netCollected, totals.instapayCollected], [200, 230, 70, 160, 30])
+})
+
 test('payments allow credit and enforce amount, method and date boundaries', () => {
   const request = { amount: '900.50', paymentMethod: 'CASH', paidAt: businessToday(), notes: '' }
-  assert.equal(validateLibraryPayment(request, businessToday()), '')
+  for (const paymentMethod of ['CASH', 'VISA', 'INSTAPAY', 'VODAFONE_CASH']) {
+    assert.equal(validateLibraryPayment({ ...request, paymentMethod }, businessToday()), '')
+  }
   for (const amount of ['0', '-1', '1.001', 'NaN', 'Infinity', '100000000000000000']) {
     assert.ok(validateLibraryPayment({ ...request, amount }, businessToday()))
   }
   assert.ok(validateLibraryPayment({ ...request, paidAt: '2000-01-01' }, businessToday()))
   assert.ok(validateLibraryPayment({ ...request, paidAt: '2999-01-01' }, businessToday()))
   assert.ok(validateLibraryPayment({ ...request, paymentMethod: '' }, businessToday()))
+  assert.ok(validateLibraryPayment({ ...request, paymentMethod: 'COUPON' }, businessToday()))
 })
 
 

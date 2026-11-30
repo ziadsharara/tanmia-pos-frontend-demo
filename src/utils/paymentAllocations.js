@@ -9,17 +9,8 @@ export const paymentParts = (values = {}) => directMethods.filter(method => cent
   .map(method => ({ method, amount: cents(values[method]) / 100 }))
 export const allocatedCents = values => paymentParts(values).reduce((sum, part) => sum + cents(part.amount), 0)
 
-export function validPaymentParts(values = {}, total, minimumParts, limits = null) {
-  if (total == null || Object.entries(values).some(([method, value]) =>
-    value !== '' && (!/^(?:\d+|\d*\.\d{1,2}|\d+\.\d{1,2})$/.test(String(value))
-      || limits && cents(value) > cents(limits[method])))) return false
+export function validPaymentParts(values = {}, total, minimumParts) {
+  if (total == null || Object.values(values).some(value =>
+    value !== '' && !/^(?:\d+|\d*\.\d{1,2}|\d+\.\d{1,2})$/.test(String(value)))) return false
   return paymentParts(values).length >= minimumParts && allocatedCents(values) === cents(total)
-}
-
-export function refundLimits(invoice, excludedReturnId) {
-  return Object.fromEntries((invoice?.payments || []).map(({ method, amount }) => {
-    const returned = (invoice.returnHistory || []).filter(operation => operation.id !== excludedReturnId)
-      .reduce((sum, operation) => sum + cents(operation.refunds?.find(part => part.method === method)?.amount), 0)
-    return [method, (cents(amount) - returned) / 100]
-  }))
 }

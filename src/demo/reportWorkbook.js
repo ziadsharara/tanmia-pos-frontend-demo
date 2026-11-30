@@ -1,6 +1,6 @@
 import { directMethods, paymentLabels } from '../utils/paymentAllocations.js'
-import { topBooks } from './sales.js'
-import { calculateReportTotals, matchesPaymentMethod, mergeReportInvoices, receivedByMethod, refundedByMethod } from '../utils/reportTotals.js'
+import { invoiceInPeriod, readReportPeriod, topBooks } from './sales.js'
+import { calculateReportTotals, isReportDateInPeriod, matchesPaymentMethod, mergeReportInvoices, receivedByMethod, refundedByMethod } from '../utils/reportTotals.js'
 import { getInvoicePaidAmount, getInvoiceRemainingAmount } from '../utils/invoicePayments.js'
 import { libraryEntryLabels } from '../utils/libraryAccounts.js'
 import { accountSummary, couponReceipts, invoiceSummary, periodRows, statement } from './accounts.js'
@@ -55,10 +55,10 @@ function addInvoiceLines(workbook, invoices) {
   }
 }
 
-function reportReturns(invoice, date) {
+function reportReturns(invoice, date, period) {
   const history = invoice.returnHistory?.length ? invoice.returnHistory : invoice.paymentStatus === 'REFUND'
     ? [{ date: invoice.refundAt, value: invoice.totalAmountAfterDiscounts, cashAmount: invoice.paymentMethod === 'COUPON' ? 0 : getInvoicePaidAmount(invoice) }] : []
-  return date ? history.filter(entry => entry.date === date) : history
+  return history.filter(entry => (!date || entry.date === date) && isReportDateInPeriod(entry.date, period))
 }
 
 const invoiceHeaders = ['رقم الفاتورة', 'تاريخ الفاتورة', 'نوع البيع', 'طريقة الدفع', 'العملة', 'قيمة الفاتورة بعد الخصومات', 'المدفوع', 'المتبقي', 'الكتب والكميات', 'ملاحظات الفاتورة']
@@ -71,6 +71,8 @@ export async function exportWorkbook(state, url, paginate) {
   const fair = state.fairs.find(f => f.id === fairId)
   if (!fair) throw new DemoError('المعرض غير موجود', 404)
   const libraryMatch = url.pathname.match(/^\/libraries\/(\d+)\/export$/)
+  const period = libraryMatch ? null : readReportPeriod(params)
+  if (period && params.get('reportType') !== 'DASHBOARD') throw new DemoError('حدد فترة صحيحة لتقرير النظرة العامة')
   if (libraryMatch) {
     const library = state.libraries.find(l => l.id === Number(libraryMatch[1]) && l.bookFairId === fairId)
     if (!library) throw new DemoError('المكتبة غير موجودة', 404)
@@ -110,18 +112,20 @@ export async function exportWorkbook(state, url, paginate) {
     const channel = reportMethods[type]
     const paymentType = type === 'GIFTS' ? 'GIFT' : channel || type === 'COUPONS' ? 'DIRECT' : null
     const method = channel || (type === 'COUPONS' ? 'COUPON' : null)
-    const all = state.invoices.filter(i => i.bookFairId === fairId && !i.deleted && i.paymentType !== 'WHOLESALE_CREDIT').map(invoiceSummary)
+    const all = state.invoices.filter(i => i.bookFairId === fairId && !i.deleted && i.paymentType !== 'WHOLESALE_CREDIT'
+      && invoiceInPeriod(i, period)).map(invoiceSummary)
     let invoices = mergeReportInvoices(all.filter(i => (!currency || i.currency === currency) && (!paymentType || i.paymentType === paymentType) && (!method || matchesPaymentMethod(i, method)) && (!date || i.businessDate === date)), all.filter(i => i.refundAt), { currency, paymentType, paymentMethod: method, date })
     if (type === 'REFUNDS') invoices = invoices.filter(i => i.refundAt)
-    const receipts = ['GIFTS', 'REFUNDS'].includes(type) ? [] : couponReceipts(state, fairId, date).filter(r => (!currency || r.currency === currency) && (!channel || r.collection.paymentMethod === channel))
-    const totals = calculateReportTotals(invoices, [], null, { daily: type === 'DAILY', date, couponReceipts: receipts, paymentMethod: method })
+    const receipts = ['GIFTS', 'REFUNDS'].includes(type) ? [] : couponReceipts(state, fairId, date).filter(r =>
+      (!currency || r.currency === currency) && (!channel || r.collection.paymentMethod === channel) && isReportDateInPeriod(r.collection.paidAt, period))
+    const totals = calculateReportTotals(invoices, [], null, { daily: type === 'DAILY', date, period, couponReceipts: receipts, paymentMethod: channel })
     const headers = invoiceHeaders.map((label, index) => index === 6 ? 'المحصل من البيع' : label)
     headers.push('المردود فعلياً', 'صافي التحصيل', ...directMethods.map(method => `محصل ${methods[method]}`),
       ...directMethods.map(method => `مردود ${methods[method]}`))
     const reportRows = invoiceRows(invoices).map((row, index) => {
       const invoice = invoices[index]
-      const returns = reportReturns(invoice, date)
-      const onSaleDate = !date || date === invoice.businessDate
+      const returns = reportReturns(invoice, date, period)
+      const onSaleDate = (!date || date === invoice.businessDate) && isReportDateInPeriod(invoice.businessDate, period)
       const received = onSaleDate && invoice.paymentMethod !== 'COUPON'
         ? channel ? receivedByMethod(invoice, channel) : getInvoicePaidAmount(invoice) : 0
       const refunded = channel ? refundedByMethod(invoice, returns, channel) : returns.reduce((sum, entry) => sum + Number(entry.cashAmount || 0), 0)
@@ -135,7 +139,7 @@ export async function exportWorkbook(state, url, paginate) {
     const keys = Object.keys(labels)
     const totalsSheet = addTable(workbook, 'الإجماليات', ['العملة', ...keys.map(k => labels[k])], totals.map(t => [t.currency, ...keys.map(k => t[k])]))
     totalsSheet.eachRow((row,index) => { if (index > 2) keys.forEach((key,j) => { row.getCell(j+2).font.color = { argb: tone(key) } }) })
-    addTable(workbook, 'تفاصيل المرتجعات', ['رقم الفاتورة', 'العملة', 'تاريخ المرتجع', 'الكتب والكميات', 'قيمة الكتب المرتجعة', 'المبلغ المردود فعلياً', 'ملاحظات المرتجع', 'توزيع الرد'], invoices.flatMap(invoice => reportReturns(invoice, date).map(entry => [
+    addTable(workbook, 'تفاصيل المرتجعات', ['رقم الفاتورة', 'العملة', 'تاريخ المرتجع', 'الكتب والكميات', 'قيمة الكتب المرتجعة', 'المبلغ المردود فعلياً', 'ملاحظات المرتجع', 'توزيع الرد'], invoices.flatMap(invoice => reportReturns(invoice, date, period).map(entry => [
       invoice.invoiceNumber, invoice.currency, entry.date, (entry.items || []).map(item => `${item.bookName} × ${item.quantity}`).join('\n'),
       entry.value, channel ? refundedByMethod(invoice, [entry], channel) : entry.cashAmount, entry.notes || '—',
       (entry.refunds || []).filter(part => !channel || part.method === channel).map(part => `${methods[part.method]}: ${part.amount}`).join(' · ') || '—',
@@ -143,9 +147,10 @@ export async function exportWorkbook(state, url, paginate) {
     addTable(workbook, 'تحصيل الكوبونات', ['رقم الفاتورة', 'رقم التحصيل', 'تاريخ التحصيل', 'طريقة الاستلام', 'العملة', 'المبلغ المحصل', 'ملاحظات'], receipts.map(r => [r.invoiceNumber, r.collection.requestId, r.collection.paidAt, methods[r.collection.paymentMethod], r.currency, r.collection.amount, r.collection.notes || '—']))
     addTable(workbook, 'طريقة الحساب', ['البند', 'التوضيح'], [
       ['نطاق الملف', 'يشمل البيع المباشر والهدايا ومرتجعاتها؛ بيانات المكتبات تصدر من حسابات المكتبات.'],
+      ...(period ? [['الفترة', `${period.from} — ${period.to}`]] : []),
       ['قيمة فواتير البيع', 'قيمة البيع بعد الخصومات؛ الإجمالي يطرح قيمة الكتب المرتجعة، واليومي يسجل البيع في يوم الفاتورة.'],
       ['المحصل فعلياً', 'المبالغ المستلمة حسب طريقة الدفع، بما فيها تحصيل الكوبونات في يوم الاستلام.'],
-      ['صافي التحصيل', 'المحصل فعلياً ناقص النقد المردود. قيمة الهدية لا تدخل التحصيل.'],
+      ['صافي التحصيل', 'المحصل فعلياً ناقص المبلغ المردود. يُنسب الرد إلى طريقة رد الفلوس.'],
       ['مستحق الكوبونات', 'قيمة الكوبونات ناقص الكتب المرتجعة والتحصيلات مع إضافة النقد المردود.'],
     ], [26, 85])
   }

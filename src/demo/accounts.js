@@ -2,6 +2,7 @@
 import { DemoError } from './errors.js'
 import { normalizeAllocations, validateRefundAllocations } from './sales.js'
 import { businessToday } from '../utils/libraryAccounts.js'
+import { directMethods } from '../utils/paymentAllocations.js'
 import { getReturnSelection } from '../utils/returnSelection.js'
 import { getInvoiceRemainingAmount, getInvoicePaidAmount } from '../utils/invoicePayments.js'
 
@@ -93,17 +94,17 @@ export function statement(state, library, fairId, currency, params, paginate) {
     accountSummary: accountSummary(state, library.id, fairId, currency), entries: page }
 }
 
-function validateReceipt(request, max, dateFloor) {
+function validateReceipt(request, max, dateFloor, methods = ['CASH', 'VISA']) {
   const amount = Number(request?.amount)
   if (!request?.requestId || !Number.isFinite(amount) || amount <= 0 || money(amount) !== amount || amount > max
-    || !['CASH', 'VISA'].includes(request.paymentMethod) || !request.paidAt || request.paidAt > businessToday()
+    || !methods.includes(request.paymentMethod) || !request.paidAt || request.paidAt > businessToday()
     || (dateFloor && request.paidAt < dateFloor)) fail('راجع المبلغ وطريقة الدفع وتاريخ التحصيل')
 }
 const sameReceipt = (a, b) => Number(a.amount) === Number(b.amount) && a.paymentMethod === b.paymentMethod && a.paidAt === b.paidAt && (a.notes || '').trim() === (b.notes || '').trim()
 export function addPayment(state, library, fairId, request) {
   const prior = state.payments.find(p => p.libraryId === library.id && p.bookFairId === Number(fairId) && p.requestId === request.requestId)
   if (prior) { if (!sameReceipt(prior, request) || prior.currency !== request.currency) fail('رقم الدفعة مستخدم لبيانات مختلفة', 409); return prior }
-  validateReceipt(request, Number.MAX_SAFE_INTEGER / 100, library.accountOpenedAt)
+  validateReceipt(request, Number.MAX_SAFE_INTEGER / 100, library.accountOpenedAt, directMethods)
   const payment = { ...request, amount: money(request.amount), id: state.nextPaymentId++, libraryId: library.id, bookFairId: Number(fairId), invoiceId: null, currency: request.currency }
   if (![state.fairs.find(f => f.id === Number(fairId))?.primaryCurrency, 'USD'].includes(request.currency)) fail('العملة غير صحيحة')
   state.payments.push(payment)
@@ -151,11 +152,13 @@ export function returnItems(state, invoice, request, operationId = null) {
   if (operationId && !old) fail('تفاصيل المرتجع القديمة غير متاحة للتعديل', 409)
   if (!request?.requestId || !request.items?.length) fail('اختار الكتب والكميات')
   const split = Boolean(invoice.payments?.length)
-  if (!split && request.refunds != null) fail('توزيع المبلغ المردود للفواتير ذات الدفع المقسّم')
-  const refunds = split ? normalizeAllocations(request.refunds) : null
+  const allocations = split ? request.refunds : request.refunds ?? old?.refunds
+  if (allocations != null && (invoice.paymentType !== 'DIRECT' || invoice.paymentMethod === 'COUPON'))
+    fail('اختيار طرق الرد متاح لمرتجع البيع المباشر غير المدفوع بكوبون')
+  const refunds = split || allocations != null ? normalizeAllocations(allocations) : null
   const normalized = { ...request, notes: request.notes?.trim() || null, date: operationId ? request.date || old.date : businessToday() }
   if (normalized.date < invoice.businessDate || normalized.date > businessToday()) fail('راجع تاريخ المرتجع')
-  const fingerprint = JSON.stringify({ items: [...request.items].sort((a,b) => a.itemId-b.itemId), cash: request.refundAmount ?? null, ...(split ? { refunds } : {}), notes: normalized.notes, date: normalized.date })
+  const fingerprint = JSON.stringify({ items: [...request.items].sort((a,b) => a.itemId-b.itemId), cash: request.refundAmount ?? null, ...(refunds != null ? { refunds } : {}), notes: normalized.notes, date: normalized.date })
   const prior = operationId ? history.find(r => r.lastEditRequestId === request.requestId) : history.find(r => r.id === request.requestId)
   if (prior) { if (prior.requestFingerprint !== fingerprint) fail('رقم العملية مستخدم لبيانات مختلفة', 409); return invoice }
   if (old && Number(request.expectedRevision) !== Number(old.revision || 0)) fail('تم تعديل المرتجع؛ أعد تحميل البيانات', 409)
@@ -185,13 +188,15 @@ export function returnItems(state, invoice, request, operationId = null) {
       const couponPaidAtDate = (invoice.couponCollections || []).filter(c => c.paidAt <= operation.date).reduce((s,c) => s + c.amount, 0)
       const maxCash = invoice.paymentType === 'GIFT' ? 0 : invoice.paymentMethod === 'COUPON' ? Math.max(0, Math.min(getInvoicePaidAmount(invoice) - otherCash, couponPaidAtDate - total(history.filter(r => r !== old && r.date <= operation.date), 'cashAmount'))) : invoice.paymentType === 'DIRECT' ? Math.max(0, getInvoicePaidAmount(invoice) - otherCash) : operation.value
       if (split) {
-        validateRefundAllocations(invoice, refunds, operation.value, old?.id)
         if (request.refundAmount != null && Number(request.refundAmount) !== operation.value) fail('راجع المبلغ المردود فعلياً')
-        operation.refunds = refunds
       }
       operation.cashAmount = split ? operation.value
         : Number(request.refundAmount ?? (old ? Math.min(old.cashAmount, operation.value) : Math.min(operation.value, maxCash)))
       if (!Number.isFinite(operation.cashAmount) || operation.cashAmount < 0 || operation.cashAmount > Math.min(operation.value, maxCash) || money(operation.cashAmount) !== operation.cashAmount) fail('راجع المبلغ المردود فعلياً')
+      if (refunds != null) {
+        validateRefundAllocations(refunds, operation.cashAmount)
+        operation.refunds = refunds
+      }
       operation.requestFingerprint = fingerprint
       if (old) { operation.revisions = [...(old.revisions || []), revisionSnapshot(old, request.requestId)]; operation.revision = (old.revision || 0) + 1; operation.lastEditRequestId = request.requestId }
     } else {

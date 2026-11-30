@@ -49,7 +49,7 @@ test('split invoices keep their payments, cashier refunds, and book search acros
   const refundUrl = `/invoices/refund?bookFairId=2&invoiceNumber=${invoice.invoiceNumber}`
   const returned = { requestId: 'split-refund', items: [{ itemId: invoice.items[0].id, quantity: 1 }],
     refunds: [{ method: 'VODAFONE_CASH', amount: main.price }] }
-  assert.throws(() => api(refundUrl, { ...returned, refunds: [{ method: 'INSTAPAY', amount: main.price }] }))
+  assert.throws(() => api(refundUrl, { ...returned, refunds: [{ method: 'INSTAPAY', amount: main.price + 1 }] }))
   const result = api(refundUrl, returned)
   assert.deepEqual(result.returnHistory[0].refunds, returned.refunds)
   assert.equal(api(refundUrl, returned).returnHistory.length, 1)
@@ -81,6 +81,60 @@ test('best sellers rank by net copies and export the same top twenty', async () 
   assert.equal(sheet.rowCount, 22)
   assert.deepEqual(sheet.getRow(3).values.slice(1), [1, ranked[0].bookName, ranked[0].bookCode,
     ranked[0].soldQuantity, ranked[0].returnedQuantity, ranked[0].netQuantity])
+})
+
+test('overview period and payment reports allocate a Visa sale refunded in cash to the correct dates and methods', async () => {
+  const visa = create('VISA')
+  const unrelated = create('VISA')
+  const draft = state()
+  for (const id of [visa.id, unrelated.id]) draft.invoices.find(invoice => invoice.id === id).businessDate = '2000-01-01'
+  saved.set(key, JSON.stringify(draft))
+  const date = businessToday()
+  const line = visa.items[0]
+  api(`/invoices/refund?bookFairId=2&invoiceNumber=${visa.invoiceNumber}`, {
+    requestId: 'cross-method', items: [{ itemId: line.id, quantity: 1 }], refunds: [{ method: 'CASH', amount: line.unitPrice }],
+  })
+  const period = `from=${date}&to=${date}`
+  const visible = get(`/reports/invoices?bookFairId=2&${period}`).map(invoice => invoice.id)
+  assert.ok(visible.includes(visa.id))
+  assert.ok(!visible.includes(unrelated.id))
+
+  const { default: ExcelJS } = await import('exceljs')
+  for (const [query, received, refunded] of [
+    [`reportType=DASHBOARD&${period}`, 0, line.unitPrice],
+    ['reportType=DIRECT_CASH', 0, line.unitPrice],
+    ['reportType=DIRECT_VISA', visa.amountDue, 0],
+  ]) {
+    const workbook = new ExcelJS.Workbook()
+    await workbook.xlsx.load(await (await exportDemoReport(`/reports/export?bookFairId=2&${query}`)).arrayBuffer())
+    const sheet = workbook.worksheets[0]
+    const row = sheet.getRows(3, sheet.rowCount - 2).find(row => row.getCell(1).value === visa.invoiceNumber)
+    assert.equal(row.getCell(7).value, received)
+    assert.equal(row.getCell(11).value, refunded)
+    assert.equal(row.getCell(12).value, received - refunded)
+    assert.equal(workbook.worksheets[1].name, 'بنود الفواتير')
+  }
+})
+
+test('library transfers persist and export with their recorded payment methods', async () => {
+  const requestPath = '/libraries/1/payments?bookFairId=2&currency=LYD'
+  const date = businessToday()
+  const methods = ['INSTAPAY', 'VODAFONE_CASH']
+  for (const method of methods) {
+    const receipt = { requestId: method, amount: 25, paymentMethod: method, currency: 'LYD', paidAt: date }
+    assert.equal(api(requestPath, receipt).paymentMethod, method)
+    api(requestPath, receipt)
+  }
+  const rows = get(requestPath).content.filter(payment => methods.includes(payment.requestId))
+  assert.deepEqual(rows.map(payment => payment.paymentMethod).sort(), methods)
+  const reportRows = get(`/reports/library-payments?bookFairId=2&date=${date}`)
+  assert.ok(methods.every(method => reportRows.some(payment => payment.paymentMethod === method)))
+  const { default: ExcelJS } = await import('exceljs')
+  const workbook = new ExcelJS.Workbook()
+  await workbook.xlsx.load(await (await exportDemoReport(`/libraries/1/export?bookFairId=2&currency=LYD&exportType=payments&date=${date}`)).arrayBuffer())
+  const sheet = workbook.getWorksheet('دفعات المكتبة')
+  const labels = sheet.getRows(3, sheet.rowCount - 2).map(row => row.getCell(3).value)
+  assert.ok(labels.includes('إنستاباي') && labels.includes('فودافون كاش'))
 })
 
 test('v5 storage upgrade preserves visitor records and creates account receipts exactly once', () => {

@@ -2,9 +2,15 @@ import { useEffect, useRef, useState } from 'react'
 import { fetchLibraryStatement, recordLibraryPayment } from '../../api/libraries.js'
 import { formatMoney, getCurrencyName } from '../../utils/currency.js'
 import { businessToday, libraryAccountError, validateLibraryPayment, libraryBalanceLabel } from '../../utils/libraryAccounts.js'
+import { directMethods, paymentLabels } from '../../utils/paymentAllocations.js'
 import { Icon } from '../ui/Icon.jsx'
 import { AppDropdown } from '../ui/AppDropdown.jsx'
 import { Notice } from '../ui/Notice.jsx'
+
+const paymentOptions = [
+  { value: '', label: 'اختار طريقة الدفع' },
+  ...directMethods.map(value => ({ value, label: paymentLabels[value] })),
+]
 
 export function LibraryAccountPaymentForm(props) {
   const [paymentCurrency, setPaymentCurrency] = useState(props.currency)
@@ -80,7 +86,7 @@ function LibraryAccountPaymentFields({ library, bookFairId, currency, currencyOp
         <div className="account-payment__fields">
           <div className="form-field"><span>عملة الدفعة</span><AppDropdown ariaLabel="عملة الدفعة" value={currency} options={currencyOptions} onChange={onCurrencyChange} disabled={locked} /></div>
           <label className="form-field"><span>المبلغ ({getCurrencyName(currency, localCurrency)})</span><input required name="account-payment-amount" type="number" inputMode="decimal" dir="ltr" placeholder="0.00" min="0.01" step="0.01" value={values.amount} disabled={locked || account.status !== 'ready'} onChange={(event) => change('amount', event.target.value)} /></label>
-          <div className="form-field"><span>طريقة الدفع</span><AppDropdown ariaLabel="طريقة دفع المكتبة" value={values.paymentMethod} disabled={locked || account.status !== 'ready'} options={[{ value: '', label: 'اختار طريقة الدفع' }, { value: 'CASH', label: 'نقدي' }, { value: 'VISA', label: 'فيزا' }]} onChange={(value) => change('paymentMethod', value)} /></div>
+          <div className="form-field"><span>طريقة الدفع</span><AppDropdown ariaLabel="طريقة دفع المكتبة" value={values.paymentMethod} disabled={locked || account.status !== 'ready'} options={paymentOptions} onChange={(value) => change('paymentMethod', value)} /></div>
           <label className="form-field"><span>تاريخ الدفع</span><input required name="account-payment-date" type="date" dir="ltr" min={account.data?.accountOpenedAt} max={businessToday()} value={values.paidAt} disabled={locked || account.status !== 'ready'} onChange={(event) => change('paidAt', event.target.value)} /></label>
 
         </div>

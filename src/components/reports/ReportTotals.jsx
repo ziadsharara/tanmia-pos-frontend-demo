@@ -1,18 +1,8 @@
 import { formatMoney, getCurrencyName } from '../../utils/currency.js'
 import { reportPaymentMethods } from '../../utils/paymentAllocations.js'
 
-function TotalCard({ label, value, tone, currency, localCurrency, description }) {
-  return (
-    <div className={`report-total-card report-total-card--${tone} ${Number(value) === 0 ? 'report-total-card--zero' : ''}`}>
-      <span>{label}</span>
-      <strong dir="ltr">{value == null ? '—' : formatMoney(value, currency, localCurrency)}</strong>
-      {description && <small className="report-total-card__description">{description}</small>}
-    </div>
-  )
-}
-
 const metricsByReport = {
-  'reports-libraries': ['libraryInvoices', 'libraryPayments', 'sales', 'couponPending', 'collected', 'cashCollected', 'visaCollected', 'remaining', 'returnedValue', 'returnedGifts', 'libraryRefunds', 'refunds', 'netCollected'],
+  'reports-libraries': ['libraryInvoices', 'libraryPayments', 'sales', 'couponPending', 'collected', 'cashCollected', 'visaCollected', 'instapayCollected', 'vodafoneCollected', 'remaining', 'returnedValue', 'returnedGifts', 'libraryRefunds', 'refunds', 'netCollected'],
   'reports-coupons': ['sales', 'couponPending', 'collected', 'cashCollected', 'visaCollected', 'returnedValue', 'refunds', 'netCollected'],
   'reports-gifts': ['invoiceValue', 'gifts', 'returnedGifts', 'libraryRefunds'],
   'reports-refunds': ['returnedValue', 'returnedGifts', 'libraryRefunds', 'refunds'],
@@ -28,7 +18,7 @@ const metricDetails = {
   instapayCollected: { label: 'إجمالي الدفع بإنستاباي', tone: 'primary' },
   vodafoneCollected: { label: 'إجمالي الدفع بفودافون كاش', tone: 'primary' },
   libraryInvoices: { label: 'قيمة فواتير المكتبات قبل المرتجعات', dailyLabel: 'قيمة فواتير المكتبات الصادرة اليوم', tone: 'primary', description: 'تضاف إلى حساب المكتبة، وتظهر الدفعات المستلمة في بطاقة المحصل من المكتبات.' },
-  libraryPayments: { label: 'المحصل من المكتبات', dailyLabel: 'دفعات المكتبات المحصلة اليوم', tone: 'success', description: 'جزء من المحصل فعلياً، وموزع حسب طريقة الدفع النقدي أو الفيزا.' },
+  libraryPayments: { label: 'المحصل من المكتبات', dailyLabel: 'دفعات المكتبات المحصلة اليوم', tone: 'success', description: 'جزء من المحصل فعلياً، وموزع حسب طريقة الدفع المسجلة.' },
   remaining: { label: 'صافي المبلغ المتبقي على المكتبات', tone: 'warning', description: 'بعد الدفعات والمرتجعات والتسويات. السالب رصيد لصالح المكتبات.' },
   gifts: { label: 'قيمة الهدايا (بدون تحصيل)', tone: 'gift' },
   returnedGifts: { label: 'قيمة الهدايا المرتجعة', tone: 'gift', description: 'قيمة الكتب التي أعيدت من الهدايا، بدون رد مبالغ نقدية.' },
@@ -38,13 +28,40 @@ const metricDetails = {
   netCollected: { label: 'صافي التحصيل', tone: 'success' },
 }
 
-export function ReportTotals({ totals, localCurrency, reportPage }) {
+const headline = ['netCollected', 'collected', 'refunds']
+const groups = [
+  { label: 'التحصيل حسب طريقة الدفع', metrics: ['cashCollected', 'visaCollected', 'instapayCollected', 'vodafoneCollected'] },
+  { label: 'الفواتير والمرتجعات', metrics: ['sales', 'invoiceValue', 'gifts', 'returnedValue', 'returnedGifts'] },
+  { label: 'المكتبات والكوبونات', metrics: ['libraryInvoices', 'libraryPayments', 'libraryRefunds', 'remaining', 'couponPending'] },
+]
+const methodLabels = { cashCollected: 'نقدي', visaCollected: 'فيزا', instapayCollected: 'إنستاباي', vodafoneCollected: 'فودافون كاش' }
+const requiresLibraryBreakdown = ['collected', 'remaining', 'returnedValue', 'returnedGifts', 'libraryRefunds', 'refunds', 'netCollected']
+
+export function ReportTotals({ totals, localCurrency, reportPage, period }) {
   if (totals.length === 0) return null
   const metrics = reportPaymentMethods[reportPage] ? ['collected', 'refunds', 'netCollected']
     : metricsByReport[reportPage] || ['invoiceValue', 'sales', 'couponPending', 'collected', 'cashCollected', 'visaCollected', 'instapayCollected', 'vodafoneCollected', 'libraryInvoices', 'libraryPayments', 'remaining', 'gifts', 'returnedValue', 'returnedGifts', 'libraryRefunds', 'refunds', 'netCollected']
 
-  const order = ['invoiceValue', 'sales', 'couponPending', 'libraryInvoices', 'gifts', 'collected', 'libraryPayments', 'cashCollected', 'visaCollected', 'instapayCollected', 'vodafoneCollected', 'remaining', 'returnedValue', 'returnedGifts', 'libraryRefunds', 'refunds', 'netCollected']
-  const visibleMetrics = order.filter((metric) => metrics.includes(metric) && (reportPage !== 'reports-daily' || metric !== 'remaining'))
+  const visible = metric => metrics.includes(metric)
+    && (metric !== 'remaining' || (reportPage !== 'reports-daily' && !period))
+    && (metric !== 'couponPending' || !period)
+  const headlineMetrics = headline.filter(visible)
+  const detailGroups = groups.map(group => ({ ...group, metrics: group.metrics.filter(visible) })).filter(group => group.metrics.length)
+
+  function renderMetric(metric, currencyTotals, featured = false) {
+    const details = metricDetails[metric]
+    const tone = metric === 'netCollected' && currencyTotals.netCollected < 0 ? 'error'
+      : metric === 'remaining' && currencyTotals.remaining < 0 ? 'success' : details.tone
+    const value = requiresLibraryBreakdown.includes(metric) && currencyTotals.libraryBreakdownIncomplete ? null : currencyTotals[metric]
+    const label = reportPage === 'reports-coupons' && metric === 'sales' ? 'قيمة الكوبونات بعد المرتجعات'
+      : reportPage === 'reports-daily' && details.dailyLabel ? details.dailyLabel : methodLabels[metric] || details.label
+    return <div key={metric}
+      className={`report-total-card report-total-card--${tone} ${featured ? 'report-total-card--featured' : ''} ${value === 0 ? 'report-total-card--zero' : ''}`}>
+      <dt>{label}</dt>
+      <dd dir="ltr"><strong>{value == null ? '—' : formatMoney(value, currencyTotals.currency, localCurrency)}</strong></dd>
+      {details.description && <dd className="report-total-card__description">{details.description}</dd>}
+    </div>
+  }
 
   return (
     <section className="report-totals" aria-label="ملخص إجماليات التقرير">
@@ -52,14 +69,13 @@ export function ReportTotals({ totals, localCurrency, reportPage }) {
         <div className="report-totals__currency" key={currencyTotals.currency}>
           <h3>إجماليات {getCurrencyName(currencyTotals.currency, localCurrency)}</h3>
           {currencyTotals.libraryBreakdownIncomplete && <p className="report-totals__warning">بيانات المدفوع والمتبقي للمبيعات الآجلة غير مكتملة في استجابة التقرير.</p>}
-          <div className="report-totals__grid">
-            {visibleMetrics.map((metric) => {
-              const details = reportPage === 'reports-coupons' && metric === 'sales' ? { ...metricDetails.sales, label: 'قيمة الكوبونات بعد المرتجعات' } : metricDetails[metric]
-              const needsLibraryBreakdown = ['collected', 'remaining', 'returnedValue', 'returnedGifts', 'libraryRefunds', 'refunds', 'netCollected'].includes(metric)
-              const tone = metric === 'netCollected' && currencyTotals.netCollected < 0 ? 'error' : metric === 'remaining' && currencyTotals.remaining < 0 ? 'success' : details.tone
-              return <TotalCard description={details.description} key={metric} label={reportPage === 'reports-daily' && details.dailyLabel ? details.dailyLabel : details.label} value={needsLibraryBreakdown && currencyTotals.libraryBreakdownIncomplete ? null : currencyTotals[metric]} tone={tone} currency={currencyTotals.currency} localCurrency={localCurrency} />
-            })}
-          </div>
+          {headlineMetrics.length > 0 && <dl className="report-totals__headline">{headlineMetrics.map(metric => renderMetric(metric, currencyTotals, metric === 'netCollected'))}</dl>}
+          {detailGroups.length > 0 && <div className="report-totals__details">
+            {detailGroups.map(group => <section className="report-totals__group" key={group.label}>
+              <h4>{group.label}</h4>
+              <dl>{group.metrics.map(metric => renderMetric(metric, currencyTotals))}</dl>
+            </section>)}
+          </div>}
         </div>
       ))}
     </section>

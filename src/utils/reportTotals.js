@@ -2,9 +2,12 @@ import { getInvoicePaidAmount, getInvoiceTotalAmount, getInvoiceRemainingAmount 
 
 const methodTotals = { CASH: 'cashCollected', VISA: 'visaCollected', INSTAPAY: 'instapayCollected', VODAFONE_CASH: 'vodafoneCollected' }
 
+export function isReportDateInPeriod(date, period) {
+  return !period || Boolean(date && date >= period.from && date <= period.to)
+}
+
 export function matchesPaymentMethod(invoice, method) {
   return invoice.paymentMethod === method || (invoice.payments || []).some(part => part.method === method)
-    || method === 'CASH' && invoice.paymentMethod === 'COUPON' && (invoice.returnHistory || []).some(r => Number(r.cashAmount) > 0)
 }
 
 export function receivedByMethod(invoice, method) {
@@ -14,16 +17,25 @@ export function receivedByMethod(invoice, method) {
 }
 
 export function refundedByMethod(invoice, history, method) {
-  if (invoice.payments?.length) return history.reduce((sum, operation) =>
-    sum + Number(operation.refunds?.find(part => part.method === method)?.amount || 0), 0)
-  return matchesPaymentMethod(invoice, method) ? history.reduce((sum, operation) => sum + Number(operation.cashAmount || 0), 0) : 0
+  const legacyMethod = invoice.paymentMethod === 'COUPON' ? 'CASH' : invoice.paymentMethod
+  return history.reduce((sum, operation) => {
+    if (operation.refunds != null) {
+      return sum + operation.refunds.reduce((amount, part) => part.method === method ? amount + Number(part.amount) : amount, 0)
+    }
+    return !invoice.payments?.length && legacyMethod === method ? sum + Number(operation.cashAmount || 0) : sum
+  }, 0)
+}
+
+export function matchesReportMethod(invoice, method, date = null) {
+  const history = (invoice.returnHistory || []).filter(operation => !date || operation.date === date)
+  return matchesPaymentMethod(invoice, method) || refundedByMethod(invoice, history, method) > 0
 }
 
 export function mergeReportInvoices(sales, refunds, filters = {}) {
   const invoices = new Map(sales.map((invoice) => [invoice.id, invoice]))
   refunds.forEach((invoice) => {
     if (filters.paymentType && invoice.paymentType !== filters.paymentType) return
-    if (filters.paymentMethod && !matchesPaymentMethod(invoice, filters.paymentMethod)) return
+    if (filters.paymentMethod && !matchesReportMethod(invoice, filters.paymentMethod, filters.date)) return
     if (filters.currency && invoice.currency !== filters.currency) return
     if (filters.date && invoice.businessDate !== filters.date && invoice.refundAt !== filters.date && !(invoice.returnHistory || []).some(r => r.date === filters.date)) return
     invoices.set(invoice.id, invoice)
@@ -31,7 +43,7 @@ export function mergeReportInvoices(sales, refunds, filters = {}) {
   return [...invoices.values()]
 }
 
-export function calculateReportTotals(invoices, payments = [], accountBalances = null, { daily = false, date = null, couponReceipts = [], paymentMethod = null } = {}) {
+export function calculateReportTotals(invoices, payments = [], accountBalances = null, { daily = false, date = null, period = null, couponReceipts = [], paymentMethod = null } = {}) {
   const totalsByCurrency = new Map()
   const getTotals = (currency) => {
     if (!totalsByCurrency.has(currency)) totalsByCurrency.set(currency, {
@@ -47,18 +59,20 @@ export function calculateReportTotals(invoices, payments = [], accountBalances =
     const collected = invoice.paymentMethod === 'COUPON' ? 0 : getInvoicePaidAmount(invoice)
     const history = invoice.returnHistory?.length ? invoice.returnHistory : invoice.paymentStatus === 'REFUND'
       ? [{ date: invoice.refundAt, value, cashAmount: invoice.paymentType === 'WHOLESALE_CREDIT' ? Number(invoice.libraryRefundAmount || 0) : collected }] : []
-    const selectedReturns = daily && date ? history.filter(r => r.date === date) : history
+    const selectedReturns = daily && date ? history.filter(r => r.date === date)
+      : history.filter(r => isReportDateInPeriod(r.date, period))
     const received = paymentMethod ? receivedByMethod(invoice, paymentMethod) : collected
     const refunded = paymentMethod ? refundedByMethod(invoice, selectedReturns, paymentMethod)
       : selectedReturns.reduce((sum, r) => sum + Number(r.cashAmount || 0), 0)
     const returnedValue = paymentMethod ? refunded : selectedReturns.reduce((sum, r) => sum + Number(r.value || 0), 0)
-    const saleOnDate = !daily || (date && invoice.businessDate ? invoice.businessDate === date : history.length === 0)
+    const saleOnDate = daily ? (date && invoice.businessDate ? invoice.businessDate === date : history.length === 0)
+      : isReportDateInPeriod(invoice.businessDate, period)
     if (saleOnDate && !invoice.deleted && !(paymentMethod === 'CASH' && invoice.paymentMethod === 'COUPON')) {
       const grossValue = paymentMethod ? received : value
-      const salesValue = daily ? grossValue : Math.max(0, grossValue - returnedValue)
+      const salesValue = daily || period ? grossValue : Math.max(0, grossValue - returnedValue)
       if (invoice.paymentType === 'GIFT') totals.gifts += salesValue
       else totals.sales += salesValue
-      if (invoice.paymentMethod === 'COUPON') totals.couponPending += getInvoiceRemainingAmount(invoice, daily ? date : null)
+      if (invoice.paymentMethod === 'COUPON') totals.couponPending += getInvoiceRemainingAmount(invoice, period?.to || (daily ? date : null))
       if (invoice.paymentType === 'WHOLESALE_CREDIT') {
         totals.libraryInvoices += value
         totals.remaining += value
@@ -80,6 +94,7 @@ export function calculateReportTotals(invoices, payments = [], accountBalances =
   })
 
   ;(payments || []).forEach((payment) => {
+    if (!isReportDateInPeriod(payment.paidAt, period)) return
     const amount = Number(payment.amount)
     if (!Number.isFinite(amount)) return
     const totals = getTotals(payment.currency || 'UNKNOWN')
@@ -87,12 +102,13 @@ export function calculateReportTotals(invoices, payments = [], accountBalances =
     totals.remaining -= amount
     totals.collected += amount
     totals.netCollected += amount
-    if (payment.paymentMethod === 'CASH') totals.cashCollected += amount
-    if (payment.paymentMethod === 'VISA') totals.visaCollected += amount
+    const metric = methodTotals[payment.paymentMethod]
+    if (metric) totals[metric] += amount
   })
 
   couponReceipts.forEach(receipt => {
     const collection = receipt.collection || receipt
+    if (!isReportDateInPeriod(collection.paidAt, period)) return
     const amount = Number(collection.amount)
     if (!Number.isFinite(amount)) return
     const totals = getTotals(receipt.currency || 'UNKNOWN')
