@@ -2,6 +2,10 @@ import { getInvoicePaidAmount, getInvoiceTotalAmount, getInvoiceRemainingAmount 
 
 const methodTotals = { CASH: 'cashCollected', VISA: 'visaCollected', INSTAPAY: 'instapayCollected', VODAFONE_CASH: 'vodafoneCollected' }
 
+export function generalReportInvoices(invoices) {
+  return invoices.filter(invoice => !invoice.deleted && invoice.paymentType !== 'WHOLESALE_CREDIT')
+}
+
 export function isReportDateInPeriod(date, period) {
   return !period || Boolean(date && date >= period.from && date <= period.to)
 }

@@ -240,6 +240,30 @@ test('invoice report exports list three book lines for a three-book invoice', as
   assert.ok(rows.every(row => row.getCell(2).value.toISOString().slice(0, 10) === invoice.businessDate))
 })
 
+test('the complete library export includes the selected account data separately from the general export', async () => {
+  const library = state().libraries.find(library => library.id === 1 && library.bookFairId === 2)
+  const invoice = create(null, { paymentType: 'WHOLESALE_CREDIT', libraryName: library.name })
+  const date = businessToday()
+  api('/libraries/1/payments?bookFairId=2', { requestId: 'full-workbook-pay', amount: 25, paymentMethod: 'INSTAPAY', paidAt: date, currency: 'LYD' })
+  const { default: ExcelJS } = await import('exceljs')
+  const libraryWorkbook = new ExcelJS.Workbook()
+  await libraryWorkbook.xlsx.load(await (await exportDemoReport(`/libraries/1/export?bookFairId=2&currency=LYD&exportType=account&date=${date}`)).arrayBuffer())
+  for (const name of ['كشف الحساب', 'ملخص الفترة', 'فواتير المكتبة', 'بنود الفواتير', 'دفعات المكتبة', 'تفاصيل المرتجعات']) {
+    assert.ok(libraryWorkbook.getWorksheet(name), name)
+  }
+  const invoiceSheet = libraryWorkbook.getWorksheet('فواتير المكتبة')
+  const bookSheet = libraryWorkbook.getWorksheet('بنود الفواتير')
+  assert.ok(invoiceSheet.getRows(3, invoiceSheet.rowCount - 2).some(row => row.getCell(1).value === invoice.invoiceNumber))
+  assert.ok(bookSheet.getRows(3, bookSheet.rowCount - 2).some(row => row.getCell(1).value === invoice.invoiceNumber))
+  const payments = libraryWorkbook.getWorksheet('دفعات المكتبة')
+  assert.ok(payments.getRows(3, payments.rowCount - 2).some(row => row.getCell(3).value === 'إنستاباي' && row.getCell(5).value === 25))
+
+  const general = new ExcelJS.Workbook()
+  await general.xlsx.load(await (await exportDemoReport('/reports/export?bookFairId=2&reportType=DASHBOARD')).arrayBuffer())
+  assert.equal(general.getWorksheet('دفعات المكتبة'), undefined)
+  assert.ok(!general.worksheets[0].getRows(3, general.worksheets[0].rowCount - 2).some(row => row.getCell(1).value === invoice.invoiceNumber))
+})
+
 test('all three library exports and coupon export are real workbooks with filter metadata', async () => {
   const {default:ExcelJS}=await import('exceljs')
   for (const type of ['statement','invoices','payments']) {

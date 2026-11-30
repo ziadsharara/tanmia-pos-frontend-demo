@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { calculateReportTotals, mergeReportInvoices } from '../src/utils/reportTotals.js'
+import { calculateReportTotals, generalReportInvoices, mergeReportInvoices } from '../src/utils/reportTotals.js'
 import { getInvoicePaidAmount, getInvoiceRemainingAmount } from '../src/utils/invoicePayments.js'
 import { businessToday, validateLibraryPayment } from '../src/utils/libraryAccounts.js'
 
@@ -42,6 +42,16 @@ test('payments on days without sales still appear in collection totals', () => {
   const [totals] = calculateReportTotals([], [payment])
   assert.equal(totals.cashCollected, 900)
   assert.equal(totals.netCollected, 900)
+})
+
+test('general reports exclude library invoices and their returns from totals', () => {
+  const direct = { ...wholesale, paymentType: 'DIRECT', paymentMethod: 'VISA', amountDue: 1000 }
+  const libraryReturn = { ...wholesale, refundAt: '2026-11-01',
+    returnHistory: [{ date: '2026-11-01', value: 100, cashAmount: 50 }] }
+  const invoices = generalReportInvoices([direct, wholesale, libraryReturn, { ...direct, deleted: true }])
+  assert.deepEqual(invoices, [direct])
+  const [totals] = calculateReportTotals(invoices)
+  assert.deepEqual([totals.sales, totals.collected, totals.refunds, totals.netCollected], [1000, 1000, 0, 1000])
 })
 
 test('library transfer payments count once in collections and under their recorded methods', () => {

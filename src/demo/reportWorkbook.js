@@ -1,6 +1,6 @@
 import { directMethods, paymentLabels } from '../utils/paymentAllocations.js'
 import { invoiceInPeriod, readReportPeriod, topBooks } from './sales.js'
-import { calculateReportTotals, isReportDateInPeriod, matchesPaymentMethod, mergeReportInvoices, receivedByMethod, refundedByMethod } from '../utils/reportTotals.js'
+import { calculateReportTotals, generalReportInvoices, isReportDateInPeriod, matchesPaymentMethod, mergeReportInvoices, receivedByMethod, refundedByMethod } from '../utils/reportTotals.js'
 import { getInvoicePaidAmount, getInvoiceRemainingAmount } from '../utils/invoicePayments.js'
 import { libraryEntryLabels } from '../utils/libraryAccounts.js'
 import { accountSummary, couponReceipts, invoiceSummary, periodRows, statement } from './accounts.js'
@@ -77,9 +77,10 @@ export async function exportWorkbook(state, url, paginate) {
     const library = state.libraries.find(l => l.id === Number(libraryMatch[1]) && l.bookFairId === fairId)
     if (!library) throw new DemoError('المكتبة غير موجودة', 404)
     const currency = params.get('currency'), type = params.get('exportType') || 'statement'
-    if (!['statement', 'invoices', 'payments'].includes(type)) throw new DemoError('نوع التصدير غير صحيح')
+    if (!['account', 'statement', 'invoices', 'payments'].includes(type)) throw new DemoError('نوع التصدير غير صحيح')
+    const libraryInvoices = state.invoices.filter(invoice => invoice.libraryId === library.id && invoice.bookFairId === fairId && invoice.currency === currency)
     if (type === 'invoices') {
-      const rows = periodRows(state.invoices.filter(i => i.libraryId === library.id && i.bookFairId === fairId && i.currency === currency && !i.deleted), 'businessDate', params)
+      const rows = periodRows(libraryInvoices.filter(invoice => !invoice.deleted), 'businessDate', params)
       addTable(workbook, 'فواتير المكتبة', invoiceHeaders, invoiceRows(rows))
       addInvoiceLines(workbook, rows)
     }
@@ -87,16 +88,29 @@ export async function exportWorkbook(state, url, paginate) {
     if (params.get('date')) { filter.set('from', params.get('date')); filter.set('to', params.get('date')) }
     filter.set('page', '0'); filter.set('size', String(Number.MAX_SAFE_INTEGER))
     const data = statement(state, library, fairId, currency, filter, paginate)
-    addTable(workbook, 'نطاق التصدير', ['المكتبة', 'العملة', 'من تاريخ', 'إلى تاريخ', 'نوع السجلات'], [[library.name, currency, filter.get('from') || 'من بداية الحساب', filter.get('to') || 'حتى آخر حركة', { statement: 'كشف الحساب', invoices: 'الفواتير', payments: 'الدفعات' }[type]]])
-    if (type === 'statement') {
+    addTable(workbook, 'نطاق التصدير', ['المكتبة', 'العملة', 'من تاريخ', 'إلى تاريخ', 'نوع السجلات'], [[library.name, currency, filter.get('from') || 'من بداية الحساب', filter.get('to') || 'حتى آخر حركة', { account: 'ملف المكتبة الكامل', statement: 'كشف الحساب', invoices: 'الفواتير', payments: 'الدفعات' }[type]]])
+    if (type === 'account' || type === 'statement') {
       addTable(workbook, 'كشف الحساب', ['التاريخ', 'الحركة', 'مرجع الفاتورة', 'مدين', 'دائن', 'الرصيد بعد الحركة', 'تفاصيل الحركة'], data.entries.content.map(({entry:e,balance,invoiceNumber}) => [e.entryDate, libraryEntryLabels[e.entryType] || e.entryType, invoiceNumber || (e.paymentId ? `دفعة #${e.paymentId}` : 'على الحساب'), e.debit, e.credit, balance, e.description || '—']))
       addTable(workbook, 'ملخص الفترة', ['رصيد أول الفترة', 'إجمالي المدين', 'إجمالي الدائن', 'رصيد آخر الفترة'], [[data.openingBalance, data.totalDebit, data.totalCredit, data.closingBalance]])
-    } else if (type === 'payments') {
+    }
+    if (type === 'account') {
+      const rows = periodRows(libraryInvoices.filter(invoice => !invoice.deleted), 'businessDate', params)
+      addTable(workbook, 'فواتير المكتبة', invoiceHeaders, invoiceRows(rows))
+      addInvoiceLines(workbook, rows)
+      const returns = libraryInvoices.flatMap(invoice => periodRows(invoice.returnHistory || [], 'date', params).map(operation => [
+        invoice.invoiceNumber, operation.date, (operation.items || []).map(item => `${item.bookName} × ${item.quantity}`).join('\n'),
+        operation.value, operation.cashAmount, operation.notes || '—',
+      ]))
+      addTable(workbook, 'تفاصيل المرتجعات', ['رقم الفاتورة', 'تاريخ المرتجع', 'الكتب والكميات', 'قيمة الكتب المرتجعة', 'المبلغ المردود', 'ملاحظات'], returns)
+    }
+    if (type === 'account' || type === 'payments') {
       const rows = periodRows(state.payments.filter(p => p.libraryId === library.id && p.bookFairId === fairId && p.currency === currency), 'paidAt', params)
       addTable(workbook, 'دفعات المكتبة', ['رقم الدفعة', 'تاريخ الدفع', 'طريقة الدفع', 'العملة', 'المبلغ', 'ملاحظات'], rows.map(p => [p.id, p.paidAt, methods[p.paymentMethod], p.currency, p.amount, p.notes || '—']))
     }
-    const summary = accountSummary(state, library.id, fairId, currency)
-    addTable(workbook, 'ملخص الحساب الكامل', ['قيمة الفواتير', 'المدفوع', 'قيمة الكتب المرتجعة', 'النقد المردود', 'الرصيد الحالي'], [[summary.totalInvoices, summary.totalPaid, summary.totalReturns, summary.totalRefunded, summary.balance]])
+    if (type !== 'account') {
+      const summary = accountSummary(state, library.id, fairId, currency)
+      addTable(workbook, 'ملخص الحساب الكامل', ['قيمة الفواتير', 'المدفوع', 'قيمة الكتب المرتجعة', 'النقد المردود', 'الرصيد الحالي'], [[summary.totalInvoices, summary.totalPaid, summary.totalReturns, summary.totalRefunded, summary.balance]])
+    }
   } else if (params.get('reportType') === 'TOP_BOOKS') {
     const sheet = addTable(workbook, titles.TOP_BOOKS,
       ['الترتيب', 'اسم الكتاب', 'كود الكتاب', 'النسخ المباعة', 'النسخ المرتجعة', 'صافي النسخ المباعة'],
@@ -112,8 +126,7 @@ export async function exportWorkbook(state, url, paginate) {
     const channel = reportMethods[type]
     const paymentType = type === 'GIFTS' ? 'GIFT' : channel || type === 'COUPONS' ? 'DIRECT' : null
     const method = channel || (type === 'COUPONS' ? 'COUPON' : null)
-    const all = state.invoices.filter(i => i.bookFairId === fairId && !i.deleted && i.paymentType !== 'WHOLESALE_CREDIT'
-      && invoiceInPeriod(i, period)).map(invoiceSummary)
+    const all = generalReportInvoices(state.invoices.filter(i => i.bookFairId === fairId && invoiceInPeriod(i, period))).map(invoiceSummary)
     let invoices = mergeReportInvoices(all.filter(i => (!currency || i.currency === currency) && (!paymentType || i.paymentType === paymentType) && (!method || matchesPaymentMethod(i, method)) && (!date || i.businessDate === date)), all.filter(i => i.refundAt), { currency, paymentType, paymentMethod: method, date })
     if (type === 'REFUNDS') invoices = invoices.filter(i => i.refundAt)
     const receipts = ['GIFTS', 'REFUNDS'].includes(type) ? [] : couponReceipts(state, fairId, date).filter(r =>

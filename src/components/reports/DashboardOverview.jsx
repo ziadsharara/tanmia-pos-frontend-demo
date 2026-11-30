@@ -2,13 +2,11 @@ import { invoiceActivity } from '../../utils/invoiceActivity.js'
 
 const paymentTypes = [
   { key: 'direct', label: 'بيع مباشر', color: 'var(--success)' },
-  { key: 'libraries', label: 'مكتبات', color: 'var(--warning)' },
   { key: 'gifts', label: 'هدايا', color: 'var(--primary)' },
   { key: 'refunds', label: 'مرتجعات', color: 'var(--error)' },
 ]
 
 const paymentStatuses = [
-  { key: 'ON_ACCOUNT', label: 'على حساب مكتبة', tone: 'warning' },
   { key: 'PAID', label: 'مدفوعة', tone: 'success' },
   { key: 'PARTIALLY_PAID', label: 'مدفوعة جزئياً', tone: 'warning' },
   { key: 'UNPAID', label: 'غير مدفوعة', tone: 'error' },
@@ -19,18 +17,17 @@ const paymentStatuses = [
 
 function getPaymentTypeKey(invoice) {
   if (invoice.refundAt || invoice.paymentStatus === 'REFUND') return 'refunds'
-  if (invoice.paymentType === 'WHOLESALE_CREDIT') return 'libraries'
   if (invoice.paymentType === 'GIFT') return 'gifts'
   return 'direct'
 }
 
 function buildDashboardData(invoices) {
-  const typeCounts = { direct: 0, libraries: 0, gifts: 0, refunds: 0 }
+  const typeCounts = { direct: 0, gifts: 0, refunds: 0 }
   const statusCounts = Object.fromEntries(paymentStatuses.map((status) => [status.key, 0]))
 
   invoices.forEach((invoice) => {
     typeCounts[getPaymentTypeKey(invoice)] += 1
-    const status = invoice.refundAt && invoice.paymentStatus !== 'REFUND' ? 'PARTIAL_REFUND' : invoice.paymentType === 'WHOLESALE_CREDIT' && invoice.paymentStatus !== 'REFUND' ? 'ON_ACCOUNT' : invoice.paymentStatus
+    const status = invoice.refundAt && invoice.paymentStatus !== 'REFUND' ? 'PARTIAL_REFUND' : invoice.paymentStatus
     statusCounts[status] = (statusCounts[status] || 0) + 1
   })
 
@@ -111,7 +108,6 @@ export function DashboardOverview({ invoices, period }) {
       <div className="dashboard-kpis">
         <div className="dashboard-kpi dashboard-kpi--primary"><span>إجمالي الفواتير</span><strong>{total}</strong><small>كل العمليات المسجلة</small></div>
         <div className="dashboard-kpi dashboard-kpi--success"><span>البيع المباشر</span><strong>{typeCounts.direct}</strong><small>فواتير مدفوعة مباشرة</small></div>
-        <div className="dashboard-kpi dashboard-kpi--warning"><span>مبيعات المكتبات</span><strong>{typeCounts.libraries}</strong><small>فواتير البيع الآجل</small></div>
         <div className="dashboard-kpi dashboard-kpi--error"><span>المرتجعات</span><strong>{typeCounts.refunds}</strong><small>فواتير لها مرتجعات جزئية أو كاملة</small></div>
       </div>
 

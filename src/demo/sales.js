@@ -58,7 +58,7 @@ export function topBooks(state, fairId) {
   const catalog = new Map(state.books.filter(book => book.bookFairId === fairId).map(book => [book.id, book]))
   const counts = new Map()
   for (const invoice of state.invoices) {
-    if (invoice.bookFairId !== fairId || invoice.deleted || !['DIRECT', 'WHOLESALE_CREDIT'].includes(invoice.paymentType)) continue
+    if (invoice.bookFairId !== fairId || invoice.deleted || invoice.paymentType !== 'DIRECT') continue
     for (const item of invoice.items) {
       const book = catalog.get(item.bookId)
       const row = counts.get(item.bookId) || {

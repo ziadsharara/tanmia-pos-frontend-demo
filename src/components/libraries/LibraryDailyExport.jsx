@@ -47,13 +47,14 @@ export function LibraryRecordsExportButton({ library, bookFair, currency, isActi
   </button>
 }
 
-export function LibraryDailyExport({ library, currency, localCurrency, mode, onModeChange, date, onDateChange, from, to, onFromChange, onToChange }) {
+export function LibraryDailyExport({ library, currency, localCurrency, mode, onModeChange, date, onDateChange, from, to, onFromChange, onToChange, children }) {
   return <section className="panel library-daily-export" aria-label="فترة سجلات المكتبة">
-    <div><h2>سجلات المكتبة</h2><p>{library.name} · {getCurrencyName(currency, localCurrency)}. الاختيار يطبق على التبويبات وملفات Excel الثلاثة.</p></div>
+    <div><h2>سجلات المكتبة</h2><p>{library.name} · {getCurrencyName(currency, localCurrency)}</p></div>
     <div className="library-period-filter">
       <div className="library-period-options" role="group" aria-label="تحديد فترة الحركات">{[['all', 'كل الحركات'], ['day', 'يوم محدد'], ['range', 'فترة']].map(([value, label]) => <button className={`button ${mode === value ? 'button--primary' : 'button--secondary'}`} type="button" key={value} aria-pressed={mode === value} onClick={() => onModeChange(value)}>{label}</button>)}</div>
       {mode === 'day' && <label className="form-field"><span>التاريخ</span><input type="date" name="library-transactions-date" dir="ltr" required value={date} onChange={(event) => onDateChange(event.target.value)} /></label>}
       {mode === 'range' && <div className="library-period-dates"><label className="form-field"><span>من تاريخ</span><input type="date" name="library-from" dir="ltr" value={from} max={to || undefined} onChange={(event) => onFromChange(event.target.value)} /></label><label className="form-field"><span>إلى تاريخ</span><input type="date" name="library-to" dir="ltr" value={to} min={from || undefined} onChange={(event) => onToChange(event.target.value)} /></label></div>}
     </div>
+    {children}
   </section>
 }

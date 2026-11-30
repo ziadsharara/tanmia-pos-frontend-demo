@@ -2,8 +2,7 @@ import { CouponCollectionModal } from '../components/invoices/CouponCollectionMo
 import { fetchCouponReceipts } from '../api/invoices.js'
 import { EditInvoiceModal } from '../components/invoices/EditInvoiceModal.jsx'
 import { useEffect, useMemo, useState } from 'react'
-import { fetchLibraryBalances } from '../api/libraries.js'
-import { exportReport, fetchDailyLibraryPayments, fetchReportInvoices, fetchReportRefundInvoices, fetchTopBooks } from '../api/reports.js'
+import { exportReport, fetchReportInvoices, fetchReportRefundInvoices, fetchTopBooks } from '../api/reports.js'
 import { ReportMoney } from '../components/invoices/InvoiceBooks.jsx'
 import { InvoiceDetailsOverlay } from '../components/invoices/InvoiceDetailsOverlay.jsx'
 import { InvoicesTable } from '../components/invoices/InvoicesTable.jsx'
@@ -13,15 +12,13 @@ import { AppDropdown } from '../components/ui/AppDropdown.jsx'
 import { Icon } from '../components/ui/Icon.jsx'
 import { Notice } from '../components/ui/Notice.jsx'
 import { Toast } from '../components/ui/Toast.jsx'
-import { TablePagination } from '../components/ui/TablePagination.jsx'
 import { useInvoiceDetails } from '../hooks/useInvoiceDetails.js'
 import { getLocalCurrencySalesReportName } from '../utils/currency.js'
 import { toArabicToastMessage } from '../utils/messages.js'
 import { paymentLabels, reportPaymentMethods } from '../utils/paymentAllocations.js'
-import { calculateReportTotals, isReportDateInPeriod, matchesReportMethod, mergeReportInvoices } from '../utils/reportTotals.js'
+import { calculateReportTotals, generalReportInvoices, isReportDateInPeriod, matchesReportMethod, mergeReportInvoices } from '../utils/reportTotals.js'
 
 const REPORT_PAGE_SIZE = 5
-const PAYMENT_PAGE_SIZE = 5
 const exportTypes = {
   'reports-dashboard': 'DASHBOARD',
   'reports-daily': 'DAILY',
@@ -30,7 +27,6 @@ const exportTypes = {
   'reports-visa': 'DIRECT_VISA',
   'reports-instapay': 'DIRECT_INSTAPAY',
   'reports-vodafone-cash': 'DIRECT_VODAFONE_CASH',
-  'reports-libraries': 'LIBRARIES',
   'reports-gifts': 'GIFTS',
   'reports-refunds': 'REFUNDS',
   'reports-local-currency': 'LOCAL_CURRENCY',
@@ -48,7 +44,6 @@ const reportNavigation = [
   ['reports-coupons', 'الكوبونات'],
   ['reports-daily', 'يومي'],
   ['reports-top-books', 'أكثر 20 كتابًا مبيعًا'],
-  ['reports-libraries', 'المكتبات'],
   ['reports-refunds', 'المرتجعات'],
   ['reports-local-currency', 'العملة المحلية'],
   ['reports-dollar', 'الدولار'],
@@ -70,9 +65,8 @@ function getReportDetails(reportPage, localCurrency) {
   }
   const reports = {
     'reports-dashboard': { title: 'لوحة التقارير', description: 'ملخص حركة المبيعات والدفع والمرتجعات في المعرض.', empty: 'مفيش فواتير محفوظة في المعرض ده.' },
-    'reports-daily': { title: 'التقارير اليومية', description: 'راجع مبيعات اليوم ودفعات المكتبات والمبالغ المردودة فيه. صافي التحصيل = المحصل فعلياً − المبالغ المرتجعة.', empty: 'مفيش فواتير أو مرتجعات في التاريخ المحدد.' },
+    'reports-daily': { title: 'التقارير اليومية', description: 'راجع مبيعات اليوم والمبالغ المردودة فيه. صافي التحصيل = المحصل فعلياً − المبالغ المرتجعة.', empty: 'مفيش فواتير أو مرتجعات في التاريخ المحدد.' },
     'reports-top-books': { title: 'أكثر 20 كتابًا مبيعًا', description: 'ترتيب الكتب في المعرض حسب صافي النسخ المباعة بعد المرتجعات.', empty: 'مفيش كتب بصافي مبيعات في المعرض ده.' },
-    'reports-libraries': { title: 'مبيعات المكتبات', description: 'راجع مبيعات المكتبات ودفعاتها. تفاصيل الحساب والتحصيل في حسابات المكتبات.', empty: 'مفيش فواتير بيع آجل للمكتبات في المعرض ده.' },
     'reports-coupons': { title: 'تقارير الكوبونات', description: 'فواتير الكوبونات والمستحق على إدارة المعرض والتحصيلات والمرتجعات.', empty: 'مفيش فواتير كوبونات في المعرض ده.' },
     'reports-gifts': { title: 'تقارير الهدايا', description: 'راجع فواتير الهدايا وقيمتها بدون احتسابها كإيراد.', empty: 'مفيش فواتير هدايا في المعرض ده.' },
     'reports-refunds': { title: 'تقارير المرتجعات', description: 'راجع الفواتير المرتجعة وقيمة المبالغ المرتجعة.', empty: 'مفيش فواتير مرتجعة في المعرض ده.' },
@@ -86,7 +80,6 @@ function getReportFilters(reportPage, activeBookFair, date) {
   if (reportPage === 'reports-daily') return { date }
   if (reportPaymentMethods[reportPage]) return { paymentType: 'DIRECT', paymentMethod: reportPaymentMethods[reportPage] }
   if (reportPage === 'reports-coupons') return { paymentType: 'DIRECT', paymentMethod: 'COUPON' }
-  if (reportPage === 'reports-libraries') return { paymentType: 'WHOLESALE_CREDIT' }
   if (reportPage === 'reports-gifts') return { paymentType: 'GIFT' }
   if (reportPage === 'reports-local-currency') return { currency: activeBookFair.primaryCurrency || activeBookFair.localCurrency?.code }
   if (reportPage === 'reports-dollar') return { currency: 'USD' }
@@ -100,7 +93,6 @@ export function ReportsPage({ reportPage, activeBookFair, localCurrency, dataVer
   const period = reportPage === 'reports-dashboard' ? dashboardPeriod : null
   const invalidPeriod = draftPeriod.from && draftPeriod.to && draftPeriod.from > draftPeriod.to
   const [page, setPage] = useState(0)
-  const [paymentPage, setPaymentPage] = useState(0)
   const [refreshKey, setRefreshKey] = useState(0)
   const [state, setState] = useState({ status: 'loading', data: null })
   const [toast, setToast] = useState(null)
@@ -120,7 +112,6 @@ export function ReportsPage({ reportPage, activeBookFair, localCurrency, dataVer
     setPage(0)
     setEditingInvoiceId(null)
     setCouponsOpen(false)
-    setPaymentPage(0)
     setToast(null)
     closeInvoice()
   }, [activeBookFair?.id, reportPage, date, period])
@@ -134,7 +125,6 @@ export function ReportsPage({ reportPage, activeBookFair, localCurrency, dataVer
     const controller = new AbortController()
     const filters = getReportFilters(reportPage, activeBookFair, date)
     setState({ status: 'loading', data: null })
-    const includesAccounts = ['reports-dashboard', 'reports-daily', 'reports-libraries', 'reports-local-currency', 'reports-dollar'].includes(reportPage)
     const reportRequest = reportPage === 'reports-top-books'
       ? fetchTopBooks({ bookFairId: activeBookFair.id, signal: controller.signal }).then(response => ({ topBooks: response.data || [] }))
       : loadInvoiceReport()
@@ -149,17 +139,11 @@ export function ReportsPage({ reportPage, activeBookFair, localCurrency, dataVer
           ]).then(([sales, refunds]) => mergeReportInvoices(sales, refunds, filters))
       return Promise.all([
         invoiceRequest,
-        !['reports-libraries', 'reports-gifts', 'reports-refunds'].includes(reportPage)
+        !['reports-gifts', 'reports-refunds'].includes(reportPage)
           ? fetchCouponReceipts({ bookFairId: activeBookFair.id, date: reportPage === 'reports-daily' ? date : undefined, signal: controller.signal }).then(response => response.data || []) : [],
-        includesAccounts ? fetchDailyLibraryPayments({ bookFairId: activeBookFair.id,
-          date: reportPage === 'reports-daily' ? date : undefined, signal: controller.signal }).then(response => response.data || []) : [],
-        includesAccounts && reportPage !== 'reports-daily' && !period
-          ? fetchLibraryBalances({ bookFairId: activeBookFair.id, signal: controller.signal }).then(response => response.data || []) : null,
-      ]).then(([invoices, couponReceipts, payments, balances]) => ({
+      ]).then(([invoices, couponReceipts]) => ({
         couponReceipts: couponReceipts.filter(receipt => isReportDateInPeriod((receipt.collection || receipt).paidAt, period)),
-        invoices,
-        payments: payments.filter(payment => (!filters.currency || payment.currency === filters.currency) && isReportDateInPeriod(payment.paidAt, period)),
-        balances: filters.currency && balances ? balances.filter(balance => balance.currency === filters.currency) : balances,
+        invoices: generalReportInvoices(invoices),
       }))
     }
 
@@ -174,16 +158,6 @@ export function ReportsPage({ reportPage, activeBookFair, localCurrency, dataVer
     return () => controller.abort()
   }, [activeBookFair?.id, activeBookFair?.primaryCurrency, reportPage, date, period, refreshKey, dataVersion])
 
-  const dailyPayments = useMemo(() => {
-    if (state.status !== 'ready') return []
-    return [...(state.data?.payments || [])].sort((first, second) =>
-      String(second.paidAt || '').localeCompare(String(first.paidAt || ''))
-      || Number(second.id || 0) - Number(first.id || 0))
-  }, [state])
-  const paymentTotalPages = Math.ceil(dailyPayments.length / PAYMENT_PAGE_SIZE)
-  const currentPaymentPage = Math.min(paymentPage, Math.max(0, paymentTotalPages - 1))
-  const visiblePayments = dailyPayments.slice(currentPaymentPage * PAYMENT_PAGE_SIZE, (currentPaymentPage + 1) * PAYMENT_PAGE_SIZE)
-  const accountBalances = state.status === 'ready' ? state.data?.balances : null
   const invoices = useMemo(() => {
     const data = Array.isArray(state.data) ? state.data : state.data?.invoices
     if (!Array.isArray(data)) return []
@@ -203,7 +177,7 @@ export function ReportsPage({ reportPage, activeBookFair, localCurrency, dataVer
   const couponReceipts = useMemo(() => (state.data?.couponReceipts || []).filter(receipt =>
     (!['reports-local-currency', 'reports-dollar'].includes(reportPage) || receipt.currency === (reportPage === 'reports-dollar' ? 'USD' : activeBookFair?.primaryCurrency))
     && (!reportPaymentMethods[reportPage] || receipt.collection.paymentMethod === reportPaymentMethods[reportPage])), [state.data, reportPage, activeBookFair?.primaryCurrency])
-  const reportTotals = useMemo(() => calculateReportTotals(invoices, dailyPayments, accountBalances, { daily: reportPage === 'reports-daily', date, period, couponReceipts, paymentMethod: reportPaymentMethods[reportPage] || null }), [invoices, dailyPayments, accountBalances, reportPage, date, period, couponReceipts])
+  const reportTotals = useMemo(() => calculateReportTotals(invoices, [], null, { daily: reportPage === 'reports-daily', date, period, couponReceipts, paymentMethod: reportPaymentMethods[reportPage] || null }), [invoices, reportPage, date, period, couponReceipts])
   const visibleInvoices = invoices.slice(page * REPORT_PAGE_SIZE, (page + 1) * REPORT_PAGE_SIZE)
   const pageData = {
     number: page,
@@ -261,7 +235,7 @@ export function ReportsPage({ reportPage, activeBookFair, localCurrency, dataVer
   return (
     <div className="page reports-page">
       {toast && <Toast tone={toast.tone} message={toast.message} onClose={() => setToast(null)} />}
-      <section className="page-heading"><div><h1>{report.title}</h1><p>{report.description}</p></div><div className="page-heading__actions">{reportPage === 'reports-coupons' && <button className="button button--secondary" type="button" onClick={() => { setCouponInvoiceId(null); setCouponsOpen(true) }}>تحصيل كوبونات المعرض</button>}{reportPage === 'reports-libraries' ? <a className="button button--primary" href="#libraries"><Icon name="download" size={18} />تصدير حسابات المكتبات</a> : <button className="button button--primary" type="button" disabled={exporting} onClick={handleExport}>{exporting ? <span className="spinner" /> : <Icon name="download" size={18} />}{exporting ? 'جاري التصدير…' : 'تصدير Excel'}</button>}<div className="page-heading__icon"><Icon name="reports" size={28} /></div></div></section>
+      <section className="page-heading"><div><h1>{report.title}</h1><p>{report.description}</p></div><div className="page-heading__actions">{reportPage === 'reports-coupons' && <button className="button button--secondary" type="button" onClick={() => { setCouponInvoiceId(null); setCouponsOpen(true) }}>تحصيل كوبونات المعرض</button>}<button className="button button--primary" type="button" disabled={exporting} onClick={handleExport}>{exporting ? <span className="spinner" /> : <Icon name="download" size={18} />}{exporting ? 'جاري التصدير…' : 'تصدير Excel'}</button><div className="page-heading__icon"><Icon name="reports" size={28} /></div></div></section>
 
       <nav className="report-switcher" aria-label="أنواع التقارير">
         <div className="report-switcher__select">
@@ -290,14 +264,6 @@ export function ReportsPage({ reportPage, activeBookFair, localCurrency, dataVer
 
       {state.status === 'ready' && (reportTotals.length > 0) && <ReportTotals totals={reportTotals} localCurrency={localCurrency} reportPage={reportPage} period={period} />}
       {reportPage === 'reports-dashboard' && state.status === 'ready' && invoices.length > 0 && <DashboardOverview invoices={invoices} period={period} />}
-
-      {state.status === 'ready' && dailyPayments.length > 0 && (
-        <section className="panel catalog-panel">
-          <div className="catalog-toolbar"><div><h2>{reportPage === 'reports-daily' ? `دفعات المكتبات المحصلة يوم ${date}` : 'دفعات حسابات المكتبات'}</h2><p>دفعات مستقلة عن الفواتير.</p></div><div className="catalog-toolbar__actions report-payments-actions"><a className="button button--secondary" href="#libraries"><Icon name="books" size={17} />فتح حسابات المكتبات</a><div className="catalog-count"><span>الدفعات</span><strong>{dailyPayments.length}</strong></div></div></div>
-          <TablePagination page={currentPaymentPage} totalPages={paymentTotalPages} onPrevious={() => setPaymentPage(currentPaymentPage - 1)} onNext={() => setPaymentPage(currentPaymentPage + 1)} ariaLabel="صفحات دفعات حسابات المكتبات" />
-          <div className="table-wrap history-table-wrap"><table className="history-table"><thead><tr><th>رقم الدفعة</th><th>المكتبة</th><th>تاريخ الدفع</th><th>طريقة الدفع</th><th>المبلغ المحصل</th><th>مرجع تاريخي</th></tr></thead><tbody>{visiblePayments.map((payment) => <tr key={payment.id}><td data-label="رقم الدفعة"><bdi>#{payment.id}</bdi></td><td data-label="المكتبة">{payment.libraryName}</td><td data-label="تاريخ الدفع"><bdi>{payment.paidAt}</bdi></td><td data-label="طريقة الدفع">{(paymentLabels[payment.paymentMethod] || '—')}</td><td data-label="المبلغ المحصل"><ReportMoney tone={payment.paymentMethod === 'VISA' ? 'visa' : 'received'} value={payment.amount} currency={payment.currency} localCurrency={localCurrency} /></td><td data-label="مرجع تاريخي">{payment.invoiceId ? <button className="button button--table" type="button" disabled={detail.status === 'loading'} onClick={() => handleOpenInvoice(payment.invoiceId)}>فاتورة <bdi>{payment.invoiceNumber || "غير متاح"}</bdi></button> : 'على الحساب'}</td></tr>)}</tbody></table></div>
-        </section>
-      )}
 
       <section className="panel catalog-panel">
         <div className="catalog-toolbar"><div><h2>{topBooksMode ? activeBookFair.name : report.title}</h2>{!topBooksMode && <p>{activeBookFair.name}</p>}</div><div className="catalog-count"><Icon name="invoice" size={17} /><span>{topBooksMode ? 'الكتب' : 'الإجمالي'}</span><strong>{rowCount}</strong></div></div>

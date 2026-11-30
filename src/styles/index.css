@@ -528,7 +528,7 @@ button:disabled { cursor: not-allowed; opacity: .55; }
   .overview-period__scope { margin-inline-start: 0; }
 }
 .dashboard-overview { display: grid; gap: 14px; }
-.dashboard-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.dashboard-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .dashboard-kpi { --card-accent: var(--primary); --card-tint: var(--primary-pale); min-width: 0; padding: 16px 18px 17px; background: var(--surface); border: 1px solid var(--card-border); border-radius: var(--radius-panel); box-shadow: inset 0 1px 0 var(--card-highlight), var(--card-shadow); transition: border-color .28s var(--motion-spring), box-shadow .28s var(--motion-spring), transform .28s var(--motion-spring); }
 .dashboard-kpi span, .dashboard-kpi strong, .dashboard-kpi small { display: block; }
 .dashboard-kpi span { display: flex; align-items: center; gap: 9px; color: var(--muted); font-size: 13px; font-weight: 700; }
