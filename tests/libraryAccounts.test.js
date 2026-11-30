@@ -65,17 +65,23 @@ test('an overview date range separates sales, transfers and refunds by their own
   const period = { from: '2026-11-10', to: '2026-11-15' }
   const sale = { paymentType: 'DIRECT', paymentMethod: 'VISA', currency: 'EGP', paymentStatus: 'PAID',
     totalAmountAfterDiscounts: 200, amountDue: 200 }
-  const [totals] = calculateReportTotals([
+  const invoices = [
     { ...sale, businessDate: '2026-11-10' },
     { ...sale, businessDate: '2026-11-01', returnHistory: [
       { date: '2026-11-15', value: 70, cashAmount: 70 },
       { date: '2026-11-16', value: 10, cashAmount: 10 },
     ] },
-  ], [
+  ]
+  const [totals] = calculateReportTotals(invoices, [
     { ...payment, paidAt: period.to, amount: 30, paymentMethod: 'INSTAPAY' },
     { ...payment, paidAt: '2026-11-16', amount: 99 },
   ], null, { period })
-  assert.deepEqual([totals.sales, totals.collected, totals.refunds, totals.netCollected, totals.instapayCollected], [200, 230, 70, 160, 30])
+  assert.deepEqual([totals.sales, totals.collected, totals.refunds, totals.netCollected, totals.instapayCollected], [130, 230, 70, 160, 30])
+  assert.equal(calculateReportTotals(invoices, [], null, { period: { from: '2026-11-15', to: '2026-11-15' } })[0].sales, -70)
+  const [full] = calculateReportTotals(invoices)
+  const [wholeFair] = calculateReportTotals(invoices, [], null, { period: { from: '2026-11-01', to: '2026-11-16' } })
+  assert.equal(full.sales, 320)
+  assert.equal(wholeFair.sales, full.sales)
 })
 
 test('payments allow credit and enforce amount, method and date boundaries', () => {

@@ -72,7 +72,7 @@ export function calculateReportTotals(invoices, payments = [], accountBalances =
       const salesValue = daily || period ? grossValue : Math.max(0, grossValue - returnedValue)
       if (invoice.paymentType === 'GIFT') totals.gifts += salesValue
       else totals.sales += salesValue
-      if (invoice.paymentMethod === 'COUPON') totals.couponPending += getInvoiceRemainingAmount(invoice, period?.to || (daily ? date : null))
+      if (!period && invoice.paymentMethod === 'COUPON') totals.couponPending += getInvoiceRemainingAmount(invoice, daily ? date : null)
       if (invoice.paymentType === 'WHOLESALE_CREDIT') {
         totals.libraryInvoices += value
         totals.remaining += value
@@ -84,7 +84,10 @@ export function calculateReportTotals(invoices, payments = [], accountBalances =
       }
     }
     if (invoice.paymentType === 'GIFT') totals.returnedGifts += returnedValue
-    else totals.returnedValue += returnedValue
+    else {
+      totals.returnedValue += returnedValue
+      if (period) totals.sales -= returnedValue
+    }
     if (invoice.paymentType === 'WHOLESALE_CREDIT') {
       totals.libraryRefunds += refunded
       totals.remaining += refunded - (invoice.deleted ? 0 : returnedValue)

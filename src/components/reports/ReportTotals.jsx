@@ -54,6 +54,7 @@ export function ReportTotals({ totals, localCurrency, reportPage, period }) {
       : metric === 'remaining' && currencyTotals.remaining < 0 ? 'success' : details.tone
     const value = requiresLibraryBreakdown.includes(metric) && currencyTotals.libraryBreakdownIncomplete ? null : currencyTotals[metric]
     const label = reportPage === 'reports-coupons' && metric === 'sales' ? 'قيمة الكوبونات بعد المرتجعات'
+      : reportPage === 'reports-dashboard' && metric === 'sales' ? 'صافي قيمة فواتير البيع'
       : reportPage === 'reports-daily' && details.dailyLabel ? details.dailyLabel : methodLabels[metric] || details.label
     return <div key={metric}
       className={`report-total-card report-total-card--${tone} ${featured ? 'report-total-card--featured' : ''} ${value === 0 ? 'report-total-card--zero' : ''}`}>

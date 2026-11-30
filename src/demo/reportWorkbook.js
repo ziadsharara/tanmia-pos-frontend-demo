@@ -136,8 +136,9 @@ export async function exportWorkbook(state, url, paginate) {
     })
     addTable(workbook, titles[type], headers, reportRows)
     addInvoiceLines(workbook, invoices)
-    const keys = Object.keys(labels)
-    const totalsSheet = addTable(workbook, 'الإجماليات', ['العملة', ...keys.map(k => labels[k])], totals.map(t => [t.currency, ...keys.map(k => t[k])]))
+    const keys = Object.keys(labels).filter(key => !period || key !== 'couponPending')
+    const salesLabel = type === 'DASHBOARD' ? 'صافي قيمة فواتير البيع' : labels.sales
+    const totalsSheet = addTable(workbook, 'الإجماليات', ['العملة', ...keys.map(key => key === 'sales' ? salesLabel : labels[key])], totals.map(t => [t.currency, ...keys.map(k => t[k])]))
     totalsSheet.eachRow((row,index) => { if (index > 2) keys.forEach((key,j) => { row.getCell(j+2).font.color = { argb: tone(key) } }) })
     addTable(workbook, 'تفاصيل المرتجعات', ['رقم الفاتورة', 'العملة', 'تاريخ المرتجع', 'الكتب والكميات', 'قيمة الكتب المرتجعة', 'المبلغ المردود فعلياً', 'ملاحظات المرتجع', 'توزيع الرد'], invoices.flatMap(invoice => reportReturns(invoice, date, period).map(entry => [
       invoice.invoiceNumber, invoice.currency, entry.date, (entry.items || []).map(item => `${item.bookName} × ${item.quantity}`).join('\n'),
@@ -148,10 +149,17 @@ export async function exportWorkbook(state, url, paginate) {
     addTable(workbook, 'طريقة الحساب', ['البند', 'التوضيح'], [
       ['نطاق الملف', 'يشمل البيع المباشر والهدايا ومرتجعاتها؛ بيانات المكتبات تصدر من حسابات المكتبات.'],
       ...(period ? [['الفترة', `${period.from} — ${period.to}`]] : []),
-      ['قيمة فواتير البيع', 'قيمة البيع بعد الخصومات؛ الإجمالي يطرح قيمة الكتب المرتجعة، واليومي يسجل البيع في يوم الفاتورة.'],
+      [salesLabel, period
+        ? 'قيمة فواتير البيع المباشر الصادرة خلال الفترة بعد الخصومات، ناقص قيمة الكتب المرتجعة خلال الفترة حسب تاريخ كل مرتجع، حتى لو كانت الفاتورة صادرة قبل الفترة.'
+        : type === 'DASHBOARD'
+          ? 'قيمة فواتير البيع المباشر بعد الخصومات على مدار المعرض كله، ناقص قيمة الكتب المرتجعة من هذه الفواتير.'
+          : type === 'DAILY' ? 'قيمة فواتير البيع المباشر الصادرة في اليوم المحدد. المرتجعات تعرض منفصلة حسب يوم الإرجاع.'
+            : 'قيمة فواتير البيع بعد خصم المرتجعات حسب نطاق التقرير.'],
       ['المحصل فعلياً', 'المبالغ المستلمة حسب طريقة الدفع، بما فيها تحصيل الكوبونات في يوم الاستلام.'],
       ['صافي التحصيل', 'المحصل فعلياً ناقص المبلغ المردود. يُنسب الرد إلى طريقة رد الفلوس.'],
-      ['مستحق الكوبونات', 'قيمة الكوبونات ناقص الكتب المرتجعة والتحصيلات مع إضافة النقد المردود.'],
+      ['الكوبونات', period
+        ? 'تحصيلات الكوبونات محسوبة حسب تاريخ الاستلام. الرصيد المستحق على المعرض يظهر في تقرير كل أيام المعرض.'
+        : 'قيمة الكوبونات ناقص الكتب المرتجعة والتحصيلات مع إضافة النقد المردود.'],
     ], [26, 85])
   }
   return new Blob([await workbook.xlsx.writeBuffer()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })

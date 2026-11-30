@@ -113,7 +113,29 @@ test('overview period and payment reports allocate a Visa sale refunded in cash 
     assert.equal(row.getCell(11).value, refunded)
     assert.equal(row.getCell(12).value, received - refunded)
     assert.equal(workbook.worksheets[1].name, 'بنود الفواتير')
+    if (query.startsWith('reportType=DASHBOARD')) {
+      const totals = workbook.getWorksheet('الإجماليات')
+      assert.equal(totals.getCell('C2').value, 'صافي قيمة فواتير البيع')
+      assert.ok(!totals.getRow(2).values.includes('كوبونات مستحقة على المعرض'))
+      const guide = workbook.getWorksheet('طريقة الحساب')
+      assert.ok(guide.getRow(5).getCell(2).value.includes('حسب تاريخ كل مرتجع'))
+    }
   }
+
+  const loadOverview = async filter => {
+    const workbook = new ExcelJS.Workbook()
+    await workbook.xlsx.load(await (await exportDemoReport(`/reports/export?bookFairId=2&reportType=DASHBOARD${filter}`)).arrayBuffer())
+    return workbook
+  }
+  const salesByCurrency = workbook => {
+    const sheet = workbook.getWorksheet('الإجماليات')
+    return Object.fromEntries(sheet.getRows(3, sheet.rowCount - 2).map(row => [row.getCell(1).value, row.getCell(3).value]))
+  }
+  const full = await loadOverview('')
+  const bounded = await loadOverview(`&from=2000-01-01&to=${date}`)
+  assert.deepEqual(salesByCurrency(bounded), salesByCurrency(full))
+  assert.ok(full.getWorksheet('الإجماليات').getRow(2).values.includes('كوبونات مستحقة على المعرض'))
+  assert.ok(full.getWorksheet('طريقة الحساب').getRow(4).getCell(2).value.includes('ناقص قيمة الكتب المرتجعة'))
 })
 
 test('library transfers persist and export with their recorded payment methods', async () => {
